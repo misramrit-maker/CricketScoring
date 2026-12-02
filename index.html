@@ -96,6 +96,8 @@ button{touch-action:manipulation}
 .vs{min-width:0;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
 .tabs{position:sticky;top:env(safe-area-inset-top,0px);z-index:9;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:var(--bg);padding:6px 0;border-bottom:1px solid var(--line)}
 .tabs.two{grid-template-columns:repeat(2,1fr)}
+.tabs.five{grid-template-columns:repeat(5,1fr)}
+.tabs.five .tab{font-size:12px;padding:0 2px;line-height:1.15}
 .tabs.three{grid-template-columns:repeat(3,1fr)}
 .tabs.three .tab{font-size:13px;padding:0 4px}
 .tabs.four .tab{font-size:12px;padding:0 2px;line-height:1.15}
@@ -476,6 +478,50 @@ function matchOutcome(M,A){
   }
   return null;
 }
+/* ---------- graphs: score progression, worked out from the balls bowled ---------- */
+function gIsBall(e){return !!(e&&e.k&&e.t!=='bowler'&&e.t!=='swap');}
+/* One innings: runs, wickets, dot balls (a ball with no run scored) and the score at the end of every over. evs = [{k,r,w}] */
+function gInnings(evs){
+  let balls=0,runs=0,wkts=0,dots=0,fours=0,sixes=0;
+  const ov=[],wk=[];
+  (evs||[]).forEach(e=>{
+    const k=e.k,r=+e.r||0,legal=!(k==='wd'||k==='nb'),tot=(k==='wd'||k==='nb')?1+r:r;
+    const n=Math.floor(balls/6);
+    while(ov.length<=n) ov.push({n:ov.length+1,runs:0,w:0,dots:0,end:balls,score:runs,wk:wkts});
+    const o=ov[n];
+    runs+=tot;o.runs+=tot;
+    if(legal){balls++;if(tot===0){dots++;o.dots++;}}
+    if(e.w){wkts++;o.w++;wk.push({b:balls,r:runs,n:wkts});}
+    if((k==='n'||k==='nb')&&r===4) fours++;
+    if((k==='n'||k==='nb')&&r===6) sixes++;
+    o.end=balls;o.score=runs;o.wk=wkts;
+  });
+  return {balls:balls,runs:runs,wkts:wkts,dots:dots,fours:fours,sixes:sixes,ov:ov,wk:wk};
+}
+/* One line per team. A team that bats twice (a Test) has its innings joined end to end. Super Overs are left out of the picture. inns = [{team,so,evs}] in innings order. */
+function gBuild(inns){
+  const lines=[],by={};
+  (inns||[]).forEach(x=>{
+    if(x.so) return;
+    let L=by[x.team];
+    if(!L){L={name:x.team,idx:lines.length,pts:[{x:0,y:0}],wk:[],balls:0,runs:0,wkts:0,dots:0,fours:0,sixes:0};by[x.team]=L;lines.push(L);}
+    const g=gInnings(x.evs);
+    g.ov.forEach(o=>L.pts.push({x:(L.balls+o.end)/6,y:L.runs+o.score,o:o.n,w:L.wkts+o.wk}));
+    g.wk.forEach(w=>L.wk.push({x:(L.balls+w.b)/6,y:L.runs+w.r,n:L.wkts+w.n}));
+    L.balls+=g.balls;L.runs+=g.runs;L.wkts+=g.wkts;L.dots+=g.dots;L.fours+=g.fours;L.sixes+=g.sixes;
+  });
+  return lines;
+}
+/* The rows saved to the Google Sheet: the score after every over, and a short summary per innings. */
+function gSheetRows(id,date,name,inns){
+  const gr=[],gs=[];
+  (inns||[]).forEach(x=>{
+    const g=gInnings(x.evs),lab=innNameSo(x.i,x.so||0);
+    g.ov.forEach(o=>gr.push([id,date,name,lab,x.team,o.n,o.runs,o.w,o.dots,o.score,o.wk,fmtOvers(o.end),o.end?+(o.score*6/o.end).toFixed(2):0]));
+    gs.push([id,date,name,lab,x.team,g.runs,g.wkts,fmtOvers(g.balls),g.balls?+(g.runs*6/g.balls).toFixed(2):0,g.dots,g.balls?+(g.dots*100/g.balls).toFixed(1):0,g.fours,g.sixes]);
+  });
+  return {gr:gr,gs:gs};
+}
 /*LOGIC_END*/
 
 /* ---------- saved players and teams ---------- */
@@ -487,14 +533,14 @@ let DB=null,pendingOps=[],chain=Promise.resolve();
 function byName(a,b){return a.name.localeCompare(b.name,undefined,{sensitivity:'base'});}
 const HISTKEY='cricketscorer.hist.v1',SYNCKEY='cricketscorer.sync.v1';
 /* ===== PASTE YOUR SYNC_URL HERE (the Google Apps Script web app URL ending in /exec) ===== */
-const SYNC_URL='';
+const SYNC_URL='https://script.google.com/macros/s/AKfycbymLsNe_wJFWFSbqj1Dk1LgKxcyjwkNsjwyT6KQlGVmJoIj8iHnNQScw_p80IPXTy9jOw/exec';
 /* The address is taken from the line above (spaces and quotes are ignored). If that line is empty, the first Google Apps Script web app address found anywhere in this file is used, so it still works if it was pasted a line too high or low. */
 const SYNC_ADDR=(function(){
   let u=String(SYNC_URL||'').replace(/^[\s'"]+|[\s'"]+$/g,'');
   if(!u){try{const m=document.documentElement.outerHTML.match(/https:\/\/script\.google\.com\/[-A-Za-z0-9_./]+?\/(?:exec|dev)(?![A-Za-z0-9_])/);if(m) u=m[0];}catch(e){}}
   return u;
 })();
-const BUILD='2026-11-17f';
+const BUILD='2026-12-02a';
 let HIST=[];const SYNC={url:SYNC_ADDR,status:'',sheet:'',state:'idle',last:null,hide:null,ready:true};
 const STATEKEY='cricketscorer.stateat.v1';
 let STATEAT='';try{STATEAT=localStorage.getItem(STATEKEY)||'';}catch(e){}
@@ -738,7 +784,7 @@ let SYNCHIST=null;
 function syncHistParts(){
   const key=HIST.map(r=>r.id+'|'+(r.card||'').length+'|'+(r.bb||'').length+'|'+(r.lu||'').length+'|'+(r.result||'')).join(';');
   if(SYNCHIST&&SYNCHIST.key===key) return SYNCHIST.v;
-  const o={inn:[],bat:[],bowl:[],lu:[],bb:[]},ad=syncAdders(o);
+  const o={inn:[],bat:[],bowl:[],lu:[],bb:[],gr:[],gs:[]},ad=syncAdders(o);
   HIST.slice().reverse().forEach(r=>{
     let cards=[],l=[],rows=[];
     try{cards=JSON.parse(r.card||'[]')||[];}catch(e){}
@@ -747,6 +793,7 @@ function syncHistParts(){
     const date=r.at?String(r.at).slice(0,10):'',name=r.t1+' v '+r.t2;
     ad.addCards(r.id,date,name,cards);ad.addLu(r.id,date,name,l);
     rows.forEach(x=>o.bb.push([r.id,date,name].concat(x)));
+    try{const g=gSheetRows(r.id,date,name,histInns(r));g.gr.forEach(x=>o.gr.push(x));g.gs.forEach(x=>o.gs.push(x));}catch(e){}
   });
   SYNCHIST={key:key,v:o};return o;
 }
@@ -759,12 +806,13 @@ function progressMatches(){
 }
 function withMatch(m,fn){const sv=M;M=m;try{return fn();}finally{M=sv;}}
 function syncCards(){
-  const v=syncHistParts(),o={inn:v.inn.slice(),bat:v.bat.slice(),bowl:v.bowl.slice(),lu:v.lu.slice(),bb:v.bb.slice()};
+  const v=syncHistParts(),o={inn:v.inn.slice(),bat:v.bat.slice(),bowl:v.bowl.slice(),lu:v.lu.slice(),bb:v.bb.slice(),gr:v.gr.slice(),gs:v.gs.slice()};
   progressMatches().forEach(pm=>withMatch(pm.m,()=>{
     try{
       const ad=syncAdders(o),A=analyse(),date=(M.recAt||M.savedAt||new Date().toISOString()).slice(0,10),name=M.teams[0].name+' v '+M.teams[1].name+' (in progress)';
       ad.addCards('In progress',date,name,A.map((S,i)=>cardData(A,i)));ad.addLu('In progress',date,name,lineupData());
       ballRowsNamed().forEach(x=>o.bb.push(['In progress',date,name].concat(x)));
+      const g=gSheetRows('In progress',date,name,liveInns());g.gr.forEach(x=>o.gr.push(x));g.gs.forEach(x=>o.gs.push(x));
     }catch(e){}
   }));
   return o;
@@ -836,6 +884,8 @@ function buildSync(){
       {name:'Toss',head:['Match ID','Date','Match','Format','Toss type','Called by','Call','Bat flip outcome (side facing up)','Toss won by','Chose to','Toss summary','Result'],rows:tossRows},
       {name:'Lineups',head:['Match ID','Date','Match','Team','Player','Role','Status'],rows:c.lu},
       {name:'Ball by ball',head:['Match ID','Date','Match','Innings','Event #','Type','Ball kind','Runs','Bowler','Wicket','Batter out','Fielder'],rows:c.bb},
+      {name:'Graphs',head:['Match ID','Date','Match','Innings','Team','Over','Runs in over','Wickets in over','Dot balls in over','Score','Wickets','Overs','Run rate'],rows:c.gr},
+      {name:'Graph summary',head:['Match ID','Date','Match','Innings','Team','Runs','Wickets','Overs','Run rate','Dot balls','Dot ball %','Fours','Sixes'],rows:c.gs},
       {name:'Live',head:liveHead,rows:live},
       {name:'Current match',head:['Match','Format','Overs','Toss','Tournament','Score','Status','Team A','Captain A','Wicketkeeper A','Team B','Captain B','Wicketkeeper B','Toss called by','Call','Bat flip landed','Toss won by','Chose to'],rows:cur},
       {name:'Tournaments',head:['Id','Tournament','Type','Overs','Status','Teams','Fixtures','Played','Created','People','Score or result','Current stage'],rows:t.tours},
@@ -1145,10 +1195,12 @@ function histCardHtml(){
   let cards=[];try{cards=JSON.parse(r.card||'[]')||[];}catch(e){}
   const have=cards.map((c,i)=>c?i:-1).filter(i=>i>=0);
   const vi=have.indexOf(ui.histInn)>=0?ui.histInn:(have[0]!=null?have[0]:0);
+  const htab=ui.histTab==='graphs'?'graphs':'card';
+  const tabsH='<div class="tabs two" role="tablist"><button class="tab" role="tab" aria-selected="'+(htab==='card')+'" data-act="hist-tab" data-v="card">Scorecard</button><button class="tab" role="tab" aria-selected="'+(htab==='graphs')+'" data-act="hist-tab" data-v="graphs">Graphs</button></div>';
   const toggle=have.length>1?'<div class="seg">'+have.map(i=>'<button class="opt" data-act="hist-inn" data-v="'+i+'" aria-pressed="'+(vi===i)+'">'+innNameSo(i,cards[i].so)+': '+esc(cards[i].bat)+'</button>').join('')+'</div>':'';
   const body=have.length?cardPanels(cards[vi]):'<section class="panel pad"><p class="muted">The detailed scorecard was not saved for this match, because it was played before scorecards were stored. This is the summary that was saved.</p><pre style="white-space:pre-wrap;font-family:var(--font-data);font-size:13px;margin:8px 0 0">'+esc(r.summary||'')+'</pre></section>';
   return head+'<section class="panel pad"><h1>'+esc(r.t1)+' v '+esc(r.t2)+'</h1><div class="when muted"><b>'+esc(d||'No date')+'</b> &middot; '+(r.tn?'Tournament match':'Regular match')+' &middot; '+esc(r.format)+(r.overs?' &middot; '+esc(r.overs)+' ov':'')+(r.tn?' &middot; '+esc(r.tn):'')+'</div>'+
-    '<p class="big" style="margin-top:8px">'+esc(r.result||'In progress')+'</p>'+(r.scores||[]).map(x=>'<div class="sc" style="font-family:var(--font-data);font-size:13px">'+esc(x)+'</div>').join('')+'<p class="note">'+esc(r.toss)+'</p></section>'+toggle+tossPanel(r.toss,r.tj)+body+'</div>';
+    '<p class="big" style="margin-top:8px">'+esc(r.result||'In progress')+'</p>'+(r.scores||[]).map(x=>'<div class="sc" style="font-family:var(--font-data);font-size:13px">'+esc(x)+'</div>').join('')+'<p class="note">'+esc(r.toss)+'</p></section>'+tabsH+(htab==='graphs'?graphPanel(histInns(r),parseInt(r.overs,10)||0,have.length?'The ball-by-ball record of this match was not saved, so there is no graph for it.':'No scorecard was saved for this match, so there is no graph for it.'):toggle+tossPanel(r.toss,r.tj)+body)+'</div>';
 }
 function seriesCardHtml(T,g){
   const na=tName(T,g.a),nb=tName(T,g.b);
@@ -1220,7 +1272,8 @@ function histAct(a,d){
     case 'res-filter':ui.resFilter=d.v;break;
     case 'results-open':ui.hist='tours';ui.top=true;break;
     case 'results-view':ui.hist=null;ui.screen='tours';ui.tourId=d.id;ui.top=true;break;
-    case 'hist-view':ui.hist='card';ui.histId=d.id;ui.histInn=0;ui.histFrom=d.from||'list';ui.top=true;break;
+    case 'hist-tab':ui.histTab=d.v==='graphs'?'graphs':'card';break;
+    case 'hist-view':ui.hist='card';ui.histId=d.id;ui.histInn=0;ui.histTab='card';ui.histFrom=d.from||'list';ui.top=true;break;
     case 'hist-back':ui.hist=ui.histFrom==='tours'?'tours':ui.histFrom==='close'?null:'list';ui.top=true;break;
     case 'hist-inn':ui.histInn=+d.v;break;
     case 'hist-del-arm':ui.armed='h:'+d.id;break;
@@ -2590,12 +2643,13 @@ function renderMatch(){
   let body;
   if(ui.tab==='card') body='<div class="stack">'+cardTab(A)+'</div>';
   else if(ui.tab==='overs') body='<div class="stack">'+oversTab(A)+'</div>';
+  else if(ui.tab==='graphs') body='<div class="stack">'+graphsTab()+'</div>';
   else if(ui.tab==='match') body='<div class="stack">'+matchTab(A)+'</div>';
   else body=scoreTab(A);
-  const tabs=[['score','Score'],['card','Scorecard'],['overs','Overs'],['match','Match']].map(t=>
+  const tabs=[['score','Score'],['card','Scorecard'],['overs','Overs'],['graphs','Graphs'],['match','Match']].map(t=>
     '<button class="tab" role="tab" aria-selected="'+(ui.tab===t[0])+'" data-act="tab" data-v="'+t[0]+'">'+t[1]+'</button>').join('');
   return '<div class="wrap"><div class="top"><div class="brandcol"><div class="brand">'+logo()+'CricketScorer</div><span class="dev">Developed by Arjun</span></div><div class="topr">'+syncIndHtml()+'<button class="btn small exitbtn" data-act="exit-scoring">Exit scoring</button><div class="vs">'+esc(M.teams[0].name)+' v '+esc(M.teams[1].name)+'</div>'+menuHtml()+'</div></div>'+
-    '<div class="tabs" role="tablist">'+tabs+'</div>'+body+'</div>'+(ui.wk?wicketModal(A):'')+(ui.sub?subModal(A):'');
+    '<div class="tabs five" role="tablist">'+tabs+'</div>'+body+'</div>'+(ui.wk?wicketModal(A):'')+(ui.sub?subModal(A):'');
 }
 
 function boardHtml(A,ci){
@@ -2899,6 +2953,56 @@ function cardTab(A){
   const vi=Math.min(ui.view,A.length-1),S=A[vi];
   if(!S.started) return viewToggle(A)+tossPanel(tossText(),tossData())+'<div class="panel pad"><p class="muted">This innings has not started.</p></div>';
   return viewToggle(A)+tossPanel(tossText(),tossData())+cardPanels(cardData(A,vi));
+}
+/* ---------- graphs screen ---------- */
+const G_COL=['#1565C0','#E65100'];
+function gStep(max,target){const raw=(max||1)/target,p=Math.pow(10,Math.floor(Math.log10(raw))),f=raw/p;return (f<=1?1:f<=2?2:f<=5?5:10)*p;}
+function graphChart(lines,limit){
+  const W=360,H=300,L=40,R=12,T=12,B=38,pw=W-L-R,ph=H-T-B;
+  let xm=0,ym=0;
+  lines.forEach(l=>l.pts.forEach(p=>{if(p.x>xm) xm=p.x;if(p.y>ym) ym=p.y;}));
+  const xs=Math.max(1,gStep(Math.max(limit||0,xm,1),7)),ys=gStep(Math.max(ym,1),6);
+  const xmax=limit?Math.max(limit,Math.ceil(xm)):Math.max(xs,Math.ceil(xm/xs)*xs),ymax=Math.max(ys,Math.ceil(ym/ys)*ys);
+  const X=v=>(L+v/xmax*pw).toFixed(1),Y=v=>(T+ph-v/ymax*ph).toFixed(1);
+  let g='';
+  for(let v=0;v<=ymax+1e-9;v+=ys) g+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="currentColor" stroke-opacity=".15"/><text x="'+(L-5)+'" y="'+(+Y(v)+3.5)+'" text-anchor="end" font-size="10" fill="currentColor" fill-opacity=".75">'+Math.round(v)+'</text>';
+  for(let v=0;v<=xmax+1e-9;v+=xs) g+='<line x1="'+X(v)+'" x2="'+X(v)+'" y1="'+T+'" y2="'+(T+ph)+'" stroke="currentColor" stroke-opacity=".1"/><text x="'+X(v)+'" y="'+(T+ph+14)+'" text-anchor="middle" font-size="10" fill="currentColor" fill-opacity=".75">'+(Math.round(v*100)/100)+'</text>';
+  g+='<line x1="'+L+'" x2="'+L+'" y1="'+T+'" y2="'+(T+ph)+'" stroke="currentColor" stroke-opacity=".5"/><line x1="'+L+'" x2="'+(W-R)+'" y1="'+(T+ph)+'" y2="'+(T+ph)+'" stroke="currentColor" stroke-opacity=".5"/>';
+  g+='<text x="'+(L+pw/2)+'" y="'+(H-5)+'" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity=".8">Overs</text><text transform="translate(11 '+(T+ph/2)+') rotate(-90)" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity=".8">Runs</text>';
+  lines.forEach(l=>{
+    const col=G_COL[l.idx%2],route=l.pts.concat(l.wk).map((p,i)=>({x:p.x,y:p.y,i:i})).sort((a,b)=>a.x-b.x||a.y-b.y||a.i-b.i),d=route.map((p,i)=>(i?'L':'M')+X(p.x)+' '+Y(p.y)).join(' ');
+    g+='<path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"'+(l.idx%2?' stroke-dasharray="7 4"':'')+'/>';
+    if(l.pts.length<=130) l.pts.forEach(p=>{if(p.o) g+='<circle cx="'+X(p.x)+'" cy="'+Y(p.y)+'" r="3" fill="'+col+'" stroke="#fff" stroke-width="1"><title>'+esc(l.name)+', over '+p.o+': '+p.y+'/'+p.w+'</title></circle>';});
+  });
+  lines.forEach(l=>l.wk.forEach(w=>{
+    const cx=+X(w.x),cy=+Y(w.y);
+    g+='<path d="M'+cx+' '+(cy-6)+' L'+(cx+6)+' '+cy+' L'+cx+' '+(cy+6)+' L'+(cx-6)+' '+cy+' Z" fill="#111" stroke="#fff" stroke-width="1.2"><title>'+esc(l.name)+', wicket '+w.n+': '+w.y+' runs</title></path>';
+  }));
+  const desc=lines.map(l=>l.name+' '+l.runs+'/'+l.wkts).join(', ');
+  return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="Score progression graph. '+esc(desc)+'" style="display:block;max-width:640px;margin:0 auto;color:var(--ink)">'+g+'</svg>';
+}
+function graphPanel(inns,limit,note){
+  const lines=gBuild(inns).filter(l=>l.pts.length>0);
+  if(!lines.length||lines.every(l=>l.balls===0&&!l.pts.some(p=>p.o))) return '<section class="panel pad"><h3>Graphs</h3><p class="muted">'+(note||'No balls bowled yet. The graph appears as soon as the first ball is scored.')+'</p></section>';
+  const legend='<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 6px;font-size:13px">'+lines.map(l=>'<span><svg width="30" height="10" aria-hidden="true" style="vertical-align:middle"><line x1="1" x2="29" y1="5" y2="5" stroke="'+G_COL[l.idx%2]+'" stroke-width="2.2"'+(l.idx%2?' stroke-dasharray="7 4"':'')+'/><circle cx="15" cy="5" r="3" fill="'+G_COL[l.idx%2]+'"/></svg> <b>'+esc(l.name)+'</b></span>').join('')+
+    '<span><svg width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true" style="vertical-align:middle"><path d="M0 -6 L6 0 L0 6 L-6 0 Z" fill="#111"/></svg> Wicket</span></div>';
+  const rows=lines.map(l=>'<tr><td><span class="name">'+esc(l.name)+'</span></td><td class="n"><b>'+l.runs+'/'+l.wkts+'</b></td><td class="n">'+fmtOvers(l.balls)+'</td><td class="n">'+(l.balls?rate(l.runs,l.balls).toFixed(2):'–')+'</td><td class="n">'+l.dots+(l.balls?' ('+(l.dots*100/l.balls).toFixed(0)+'%)':'')+'</td><td class="n">'+l.fours+'/'+l.sixes+'</td></tr>').join('');
+  return '<section class="panel pad"><h3>Score progression</h3>'+legend+graphChart(lines,limit)+
+    '<p class="muted" style="margin:6px 0 0;font-size:12px">Each dot is the score at the end of an over. Diamonds mark wickets.'+(inns.some(x=>x.so)?' Super Overs are not shown.':'')+'</p></section>'+
+    '<section class="panel"><h3>Key numbers</h3><div class="tbl-wrap"><table><thead><tr><th>Team</th><th>Score</th><th>Ov</th><th>RR</th><th>Dots</th><th>4s/6s</th></tr></thead><tbody>'+rows+'</tbody></table></div><p class="muted" style="margin:6px 14px 12px;font-size:12px">RR is runs per over. A dot is a ball with no run scored (wides and no-balls are not counted as balls).</p></section>';
+}
+function liveInns(){return M.innings.map((x,i)=>({i:i,team:M.teams[x.bat].name,so:x.so||0,evs:(x.events||[]).filter(gIsBall)}));}
+function graphsTab(){return graphPanel(liveInns(),M.overs||0);}
+/* The same picture for a saved match, rebuilt from the saved scorecard and ball-by-ball rows (the same rows kept in the Ball by ball tab of the sheet). */
+function histInns(r){
+  let cards=[],rows=[];
+  try{cards=JSON.parse(r.card||'[]')||[];}catch(e){}
+  try{rows=JSON.parse(r.bb||'[]')||[];}catch(e){}
+  const by={};
+  rows.forEach(x=>{if(x&&x[3]&&x[2]!=='bowler'&&x[2]!=='swap') (by[x[0]]=by[x[0]]||[]).push({k:x[3],r:x[4],w:!!x[6]});});
+  const out=[];
+  cards.forEach((c,i)=>{if(c) out.push({i:i,team:c.bat,so:c.so||0,evs:by[innNameSo(i,c.so||0)]||[]});});
+  return out;
 }
 function oversTab(A){
   const vi=Math.min(ui.view,A.length-1),S=A[vi],inn=M.innings[vi];

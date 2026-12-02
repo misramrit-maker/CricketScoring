@@ -15,6 +15,8 @@
  *                  who won the toss and what they chose
  *   Lineups        every player in every match: team, captain, wicketkeeper, playing or substitute
  *   Ball by ball   every ball and event of every match, finished or in progress
+ *   Graphs         the score after every over of every innings (what the Graphs tab draws)
+ *   Graph summary  runs, wickets, run rate, dot balls, fours and sixes per innings
  *   Live           ball by ball record of the match being scored
  *   Current match  the match in progress: teams, captains, keepers, toss, score
  *   Tournaments    every tournament with its status, current stage, its people and its score or result
@@ -77,6 +79,8 @@ var HEADINGS = {
   "Toss": ["Match ID", "Date", "Match", "Format", "Toss type", "Called by", "Call", "Bat flip outcome (side facing up)", "Toss won by", "Chose to", "Toss summary", "Result"],
   "Lineups": ["Match ID", "Date", "Match", "Team", "Player", "Role", "Status"],
   "Ball by ball": ["Match ID", "Date", "Match", "Innings", "Event #", "Type", "Ball kind", "Runs", "Bowler", "Wicket", "Batter out", "Fielder"],
+  "Graphs": ["Match ID", "Date", "Match", "Innings", "Team", "Over", "Runs in over", "Wickets in over", "Dot balls in over", "Score", "Wickets", "Overs", "Run rate"],
+  "Graph summary": ["Match ID", "Date", "Match", "Innings", "Team", "Runs", "Wickets", "Overs", "Run rate", "Dot balls", "Dot ball %", "Fours", "Sixes"],
   "Live": ["Match", "Innings", "Event #", "Type", "Ball kind", "Runs", "Bowler", "Wicket", "Batter out", "Fielder", "Bowler id"],
   "Current match": ["Match", "Format", "Overs", "Toss", "Tournament", "Score", "Status", "Team A", "Captain A", "Wicketkeeper A", "Team B", "Captain B", "Wicketkeeper B", "Toss called by", "Call", "Bat flip landed", "Toss won by", "Chose to"],
   "Tournaments": ["Id", "Tournament", "Type", "Overs", "Status", "Teams", "Fixtures", "Played", "Created", "People", "Score or result", "Current stage"],
@@ -88,7 +92,7 @@ var HEADINGS = {
   "App data": ["Part", "Shared app data (do not edit or delete)"],
   "Sync base": ["Part", "What Players and Teams looked like after the last app write (do not edit or delete)"]
 };
-var TAB_ORDER = ["Players", "Teams", "Matches", "Innings", "Batting", "Bowling", "Toss", "Lineups", "Ball by ball", "Live", "Current match", "Tournaments", "Tournament teams", "People", "Fixtures", "Series", "Activity", "App data", "Sync base"];
+var TAB_ORDER = ["Players", "Teams", "Matches", "Innings", "Batting", "Bowling", "Toss", "Lineups", "Ball by ball", "Graphs", "Graph summary", "Live", "Current match", "Tournaments", "Tournament teams", "People", "Fixtures", "Series", "Activity", "App data", "Sync base"];
 
 /* ---- merging, so what two devices enter at the same time is never lost ---- */
 function cmp_(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
@@ -823,7 +827,7 @@ function pad_(row, width) {
   return r;
 }
 
-var CODE_VERSION = '2026-11-17f';
+var CODE_VERSION = '2026-12-02a';
 function out_(obj) {
   if (obj && typeof obj === 'object') obj.v = CODE_VERSION;
   return ContentService
