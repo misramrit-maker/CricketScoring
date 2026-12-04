@@ -483,7 +483,7 @@ function gIsBall(e){return !!(e&&e.k&&e.t!=='bowler'&&e.t!=='swap');}
 /* One innings: runs, wickets, dot balls (a ball with no run scored) and the score at the end of every over. evs = [{k,r,w}] */
 function gInnings(evs){
   let balls=0,runs=0,wkts=0,dots=0,fours=0,sixes=0;
-  const ov=[],wk=[];
+  const ov=[],wk=[],lb=[];
   (evs||[]).forEach(e=>{
     const k=e.k,r=+e.r||0,legal=!(k==='wd'||k==='nb'),tot=(k==='wd'||k==='nb')?1+r:r;
     const n=Math.floor(balls/6);
@@ -495,8 +495,9 @@ function gInnings(evs){
     if((k==='n'||k==='nb')&&r===4) fours++;
     if((k==='n'||k==='nb')&&r===6) sixes++;
     o.end=balls;o.score=runs;o.wk=wkts;
+    if(legal) lb.push({r:runs,w:wkts});
   });
-  return {balls:balls,runs:runs,wkts:wkts,dots:dots,fours:fours,sixes:sixes,ov:ov,wk:wk};
+  return {balls:balls,runs:runs,wkts:wkts,dots:dots,fours:fours,sixes:sixes,ov:ov,wk:wk,lb:lb};
 }
 /* One line per team. A team that bats twice (a Test) has its innings joined end to end. Super Overs are left out of the picture. inns = [{team,so,evs}] in innings order. */
 function gBuild(inns){
@@ -504,10 +505,11 @@ function gBuild(inns){
   (inns||[]).forEach(x=>{
     if(x.so) return;
     let L=by[x.team];
-    if(!L){L={name:x.team,idx:lines.length,pts:[{x:0,y:0}],wk:[],balls:0,runs:0,wkts:0,dots:0,fours:0,sixes:0};by[x.team]=L;lines.push(L);}
+    if(!L){L={name:x.team,idx:lines.length,pts:[{x:0,y:0}],wk:[],lb:[],balls:0,runs:0,wkts:0,dots:0,fours:0,sixes:0};by[x.team]=L;lines.push(L);}
     const g=gInnings(x.evs);
     g.ov.forEach(o=>L.pts.push({x:(L.balls+o.end)/6,y:L.runs+o.score,o:o.n,w:L.wkts+o.wk}));
     g.wk.forEach(w=>L.wk.push({x:(L.balls+w.b)/6,y:L.runs+w.r,n:L.wkts+w.n}));
+    g.lb.forEach(b=>L.lb.push({r:L.runs+b.r,w:L.wkts+b.w}));
     L.balls+=g.balls;L.runs+=g.runs;L.wkts+=g.wkts;L.dots+=g.dots;L.fours+=g.fours;L.sixes+=g.sixes;
   });
   return lines;
@@ -522,6 +524,59 @@ function gSheetRows(id,date,name,inns){
   });
   return {gr:gr,gs:gs};
 }
+/* score at the end of the n-th legal ball of a team's line (extras bowled before that ball count, the ones after do not) */
+function gScoreAt(L,n){
+  if(n<=0) return {r:0,w:0,short:false};
+  if(n>=L.balls) return {r:L.runs,w:L.wkts,short:n>L.balls};
+  const x=L.lb[n-1];return {r:x.r,w:x.w,short:false};
+}
+/* "13.2" -> 80 balls. Returns null if it is not an over.ball such as 13 or 13.2 (ball 0 to 5). */
+function gParseBall(q){
+  const m=/^\s*(\d{1,3})(?:\.(\d))?\s*$/.exec(String(q||''));
+  if(!m) return null;
+  const b=m[2]===undefined?0:+m[2];
+  if(b>5) return null;
+  return {over:+m[1],ball:b,balls:+m[1]*6+b,text:m[1]+'.'+b};
+}
+/* ---------- win probability (limited-overs matches, worked out from the score, balls left, wickets in hand and the target) ---------- */
+function gPhi(z){
+  const t=1/(1+0.2316419*Math.abs(z)),d=0.3989423*Math.exp(-z*z/2);
+  let p=d*t*(0.3193815+t*(-0.3565638+t*(1.781478+t*(-1.821256+t*1.330274))));
+  return z>0?1-p:p;
+}
+function gPrior(overs){return overs<=20?1.35:overs>=50?0.92:1.35-(overs-20)*(0.43/30);} /* typical runs per ball */
+function gWick(wh,maxW){return maxW>0&&wh>0?Math.pow(wh/maxW,0.4):0;}
+function winProb(M,A){
+  if(!M.overs) return {na:'Win probability is shown for limited-overs matches. A Test can also be drawn, so a simple two-way chance would be misleading.'};
+  const i=A.length-1,cur=A[i];
+  if(!cur) return {na:'Win probability starts when the first innings starts.'};
+  if(M.innings[i].so||M.innings.some(x=>x.so)) return {na:'Win probability is not shown during a Super Over.'};
+  const bat=M.innings[i].bat,B=M.overs*6,r0=gPrior(M.overs),K=24;
+  const out=matchOutcome(M,A);
+  const mk=(pb,note)=>{pb=Math.max(0,Math.min(100,pb));const first=M.innings[0].bat;const p=[0,0];p[bat]=pb;p[1-bat]=100-pb;return {p:p,note:note,bat:bat,first:first};};
+  if(out){
+    if(out.win==null) return {p:[50,50],note:out.text,final:true};
+    const p=[0,0];p[out.win]=100;return {p:p,note:out.text,final:true};
+  }
+  if(i===0){
+    const S=cur,left=Math.max(0,B-S.balls),wh=S.maxW-S.wkts;
+    const rpb=(S.runs+K*r0)/(S.balls+K);
+    const mu1=S.runs+(S.done?0:rpb*left*gWick(wh,S.maxW)),rem=S.done?0:mu1-S.runs;
+    const v1=(S.done?0:left*2.4)+Math.pow(0.12*rem,2);
+    const mu2=rpb*B,v2=B*2.4+Math.pow(0.12*mu2,2);
+    const pb=100*gPhi((mu1-mu2)/Math.sqrt(v1+v2));
+    return mk(pb,'First innings: based on the score now, the balls left and the wickets in hand.');
+  }
+  /* second innings (the chase) */
+  const first=A[0],S=cur,target=first.runs+1,need=target-S.runs,left=Math.max(0,B-S.balls),wh=S.maxW-S.wkts;
+  if(need<=0) return mk(100,'Target reached.');
+  if(wh<=0||left<=0||S.done) return mk(0,'The chase is over.');
+  const pitch=first.runs/Math.max(first.balls,1);
+  const rpb=(S.runs+K*pitch)/(S.balls+K);
+  const mu=rpb*left*gWick(wh,S.maxW),sd=Math.sqrt(left*2.4*Math.max(gWick(wh,S.maxW),0.2)+Math.pow(0.12*mu,2));
+  const pc=100*(1-gPhi((need-0.5-mu)/sd));
+  return mk(Math.min(99.9,Math.max(0.1,pc)),'Chase: '+need+' needed from '+left+' ball'+(left===1?'':'s')+' with '+wh+' wicket'+(wh===1?'':'s')+' in hand.');
+}
 /*LOGIC_END*/
 
 /* ---------- saved players and teams ---------- */
@@ -533,14 +588,14 @@ let DB=null,pendingOps=[],chain=Promise.resolve();
 function byName(a,b){return a.name.localeCompare(b.name,undefined,{sensitivity:'base'});}
 const HISTKEY='cricketscorer.hist.v1',SYNCKEY='cricketscorer.sync.v1';
 /* ===== PASTE YOUR SYNC_URL HERE (the Google Apps Script web app URL ending in /exec) ===== */
-const SYNC_URL='https://script.google.com/macros/s/AKfycbymLsNe_wJFWFSbqj1Dk1LgKxcyjwkNsjwyT6KQlGVmJoIj8iHnNQScw_p80IPXTy9jOw/exec';
+const SYNC_URL='https://script.google.com/macros/s/AKfycbylQt6oc-IX__pWRiYLEqWpdd--s49POO-VpqbjphIStbsvveN-4Kf2XATWzs0EaiMxhQ/exec';
 /* The address is taken from the line above (spaces and quotes are ignored). If that line is empty, the first Google Apps Script web app address found anywhere in this file is used, so it still works if it was pasted a line too high or low. */
 const SYNC_ADDR=(function(){
   let u=String(SYNC_URL||'').replace(/^[\s'"]+|[\s'"]+$/g,'');
   if(!u){try{const m=document.documentElement.outerHTML.match(/https:\/\/script\.google\.com\/[-A-Za-z0-9_./]+?\/(?:exec|dev)(?![A-Za-z0-9_])/);if(m) u=m[0];}catch(e){}}
   return u;
 })();
-const BUILD='2026-12-02a';
+const BUILD='2026-12-04a';
 let HIST=[];const SYNC={url:SYNC_ADDR,status:'',sheet:'',state:'idle',last:null,hide:null,ready:true};
 const STATEKEY='cricketscorer.stateat.v1';
 let STATEAT='';try{STATEAT=localStorage.getItem(STATEKEY)||'';}catch(e){}
@@ -2643,7 +2698,7 @@ function renderMatch(){
   let body;
   if(ui.tab==='card') body='<div class="stack">'+cardTab(A)+'</div>';
   else if(ui.tab==='overs') body='<div class="stack">'+oversTab(A)+'</div>';
-  else if(ui.tab==='graphs') body='<div class="stack">'+graphsTab()+'</div>';
+  else if(ui.tab==='graphs') body='<div class="stack">'+graphsTab(A)+'</div>';
   else if(ui.tab==='match') body='<div class="stack">'+matchTab(A)+'</div>';
   else body=scoreTab(A);
   const tabs=[['score','Score'],['card','Scorecard'],['overs','Overs'],['graphs','Graphs'],['match','Match']].map(t=>
@@ -2956,43 +3011,74 @@ function cardTab(A){
 }
 /* ---------- graphs screen ---------- */
 const G_COL=['#1565C0','#E65100'];
-function gStep(max,target){const raw=(max||1)/target,p=Math.pow(10,Math.floor(Math.log10(raw))),f=raw/p;return (f<=1?1:f<=2?2:f<=5?5:10)*p;}
 function graphChart(lines,limit){
-  const W=360,H=300,L=40,R=12,T=12,B=38,pw=W-L-R,ph=H-T-B;
+  const L=40,R=12,T=12,B=38;
   let xm=0,ym=0;
   lines.forEach(l=>l.pts.forEach(p=>{if(p.x>xm) xm=p.x;if(p.y>ym) ym=p.y;}));
-  const xs=Math.max(1,gStep(Math.max(limit||0,xm,1),7)),ys=gStep(Math.max(ym,1),6);
-  const xmax=limit?Math.max(limit,Math.ceil(xm)):Math.max(xs,Math.ceil(xm/xs)*xs),ymax=Math.max(ys,Math.ceil(ym/ys)*ys);
+  /* x axis every 2 overs and y axis every 5 runs; only a very long match gets wider steps so the labels stay readable */
+  const xmax=limit?Math.max(limit,Math.ceil(xm)):Math.max(2,Math.ceil(xm/2)*2),ymax=Math.max(5,Math.ceil(ym/5)*5);
+  const xs=2*Math.max(1,Math.ceil(xmax/2/80)),ys=5*Math.max(1,Math.ceil(ymax/5/80));
+  const nx=Math.floor(xmax/xs)+1,ny=Math.floor(ymax/ys)+1;
+  const W=Math.max(360,L+R+nx*17),H=Math.max(300,T+B+ny*12),pw=W-L-R,ph=H-T-B;
   const X=v=>(L+v/xmax*pw).toFixed(1),Y=v=>(T+ph-v/ymax*ph).toFixed(1);
   let g='';
-  for(let v=0;v<=ymax+1e-9;v+=ys) g+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="currentColor" stroke-opacity=".15"/><text x="'+(L-5)+'" y="'+(+Y(v)+3.5)+'" text-anchor="end" font-size="10" fill="currentColor" fill-opacity=".75">'+Math.round(v)+'</text>';
-  for(let v=0;v<=xmax+1e-9;v+=xs) g+='<line x1="'+X(v)+'" x2="'+X(v)+'" y1="'+T+'" y2="'+(T+ph)+'" stroke="currentColor" stroke-opacity=".1"/><text x="'+X(v)+'" y="'+(T+ph+14)+'" text-anchor="middle" font-size="10" fill="currentColor" fill-opacity=".75">'+(Math.round(v*100)/100)+'</text>';
+  for(let v=0;v<=ymax+1e-9;v+=ys) g+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="currentColor" stroke-opacity=".15"/><text x="'+(L-5)+'" y="'+(+Y(v)+3.5)+'" text-anchor="end" font-size="10" fill="currentColor" fill-opacity=".75">'+v+'</text>';
+  for(let v=0;v<=xmax+1e-9;v+=xs) g+='<line x1="'+X(v)+'" x2="'+X(v)+'" y1="'+T+'" y2="'+(T+ph)+'" stroke="currentColor" stroke-opacity=".1"/><text x="'+X(v)+'" y="'+(T+ph+14)+'" text-anchor="middle" font-size="10" fill="currentColor" fill-opacity=".75">'+v+'</text>';
   g+='<line x1="'+L+'" x2="'+L+'" y1="'+T+'" y2="'+(T+ph)+'" stroke="currentColor" stroke-opacity=".5"/><line x1="'+L+'" x2="'+(W-R)+'" y1="'+(T+ph)+'" y2="'+(T+ph)+'" stroke="currentColor" stroke-opacity=".5"/>';
   g+='<text x="'+(L+pw/2)+'" y="'+(H-5)+'" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity=".8">Overs</text><text transform="translate(11 '+(T+ph/2)+') rotate(-90)" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity=".8">Runs</text>';
   lines.forEach(l=>{
     const col=G_COL[l.idx%2],route=l.pts.concat(l.wk).map((p,i)=>({x:p.x,y:p.y,i:i})).sort((a,b)=>a.x-b.x||a.y-b.y||a.i-b.i),d=route.map((p,i)=>(i?'L':'M')+X(p.x)+' '+Y(p.y)).join(' ');
     g+='<path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"'+(l.idx%2?' stroke-dasharray="7 4"':'')+'/>';
-    if(l.pts.length<=130) l.pts.forEach(p=>{if(p.o) g+='<circle cx="'+X(p.x)+'" cy="'+Y(p.y)+'" r="3" fill="'+col+'" stroke="#fff" stroke-width="1"><title>'+esc(l.name)+', over '+p.o+': '+p.y+'/'+p.w+'</title></circle>';});
+    if(l.pts.length<=130) l.pts.forEach(p=>{if(p.o) g+='<circle class="gdot" cx="'+X(p.x)+'" cy="'+Y(p.y)+'" r="3.2" fill="'+col+'" stroke="#fff" stroke-width="1"><title>'+esc(l.name)+', over '+p.o+': '+p.y+'/'+p.w+'</title></circle>';});
   });
   lines.forEach(l=>l.wk.forEach(w=>{
-    const cx=+X(w.x),cy=+Y(w.y);
-    g+='<path d="M'+cx+' '+(cy-6)+' L'+(cx+6)+' '+cy+' L'+cx+' '+(cy+6)+' L'+(cx-6)+' '+cy+' Z" fill="#111" stroke="#fff" stroke-width="1.2"><title>'+esc(l.name)+', wicket '+w.n+': '+w.y+' runs</title></path>';
+    const cx=X(w.x),cy=Y(w.y);
+    g+='<g class="gwk"><circle cx="'+cx+'" cy="'+cy+'" r="6.5" fill="#111" stroke="#fff" stroke-width="1.2"><title>'+esc(l.name)+', wicket '+w.n+': '+w.y+' runs</title></circle><text x="'+cx+'" y="'+(+cy+3.2)+'" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff" pointer-events="none">W</text></g>';
   }));
   const desc=lines.map(l=>l.name+' '+l.runs+'/'+l.wkts).join(', ');
-  return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="Score progression graph. '+esc(desc)+'" style="display:block;max-width:640px;margin:0 auto;color:var(--ink)">'+g+'</svg>';
+  const svg='<svg viewBox="0 0 '+W+' '+H+'" '+(W>360?'width="'+W+'" ':'width="100%" ')+'role="img" aria-label="Score progression graph. '+esc(desc)+'" style="display:block;'+(W>360?'':'max-width:640px;margin:0 auto;')+'color:var(--ink)">'+g+'</svg>';
+  return W>360?'<div style="overflow-x:auto;-webkit-overflow-scrolling:touch">'+svg+'</div>':svg;
 }
-function graphPanel(inns,limit,note){
+function winProbHtml(A){
+  let w;try{w=winProb(M,A);}catch(e){w={na:'Win probability is not available right now.'};}
+  if(w.na) return '<section class="panel pad"><h3>Win probability</h3><p class="muted" style="margin:0">'+esc(w.na)+'</p></section>';
+  const row=t=>{const v=w.p[t],lead=v>=50;return '<div style="margin:8px 0"><div style="display:flex;justify-content:space-between;font-size:15px"><b>'+esc(M.teams[t].name)+'</b><b>'+(Math.round(v*10)/10).toFixed(1)+'%</b></div><div style="height:12px;border-radius:6px;background:rgba(127,127,127,.22);overflow:hidden" role="img" aria-label="'+esc(M.teams[t].name)+' '+v.toFixed(1)+' percent"><div style="height:100%;width:'+v+'%;background:'+G_COL[t===M.innings[0].bat?0:1]+(lead?'':';opacity:.75')+'"></div></div></div>';};
+  return '<section class="panel pad"><h3>Win probability</h3>'+row(M.innings[0].bat)+row(1-M.innings[0].bat)+'<p class="muted" style="margin:6px 0 0;font-size:12px">'+esc(w.note||'')+(w.final?'':' It changes with every ball. This is an estimate, not a promise.')+'</p></section>';
+}
+function gSearchHtml(){
+  const q=ui.gq||'';
+  if(!String(q).trim()) return '<p class="muted" style="margin:8px 0 0;font-size:13px">Type the over and ball, for example 13.2, to see the score of each team at that stage.</p>';
+  const pb=gParseBall(q);
+  if(!pb) return '<p style="margin:8px 0 0;color:#B3261E;font-size:14px">Type overs and a ball from 0 to 5, for example 13.2 or 7.</p>';
+  const lines=gBuild(liveInns()).filter(l=>l.lb);
+  if(!lines.length) return '<p class="muted" style="margin:8px 0 0">No balls bowled yet.</p>';
+  const nowBat=M.innings.length?M.teams[M.innings[M.innings.length-1].bat].name:'';
+  const order=lines.slice().sort((a,b)=>(a.name===nowBat)-(b.name===nowBat));
+  const rows=order.map(l=>{
+    const s=gScoreAt(l,pb.balls),col=G_COL[l.idx%2];
+    return '<div style="padding:8px 0;border-top:1px solid rgba(127,127,127,.25)"><div style="font-size:13px;opacity:.8">'+esc(l.name)+' at '+pb.text+' overs</div><div style="font-size:22px;font-weight:700;color:'+col+'">'+s.r+'/'+s.w+'</div>'+
+      (s.short?'<div class="muted" style="font-size:12px">Only '+fmtOvers(l.balls)+' overs faced so far, so this is the score now.</div>':'<div class="muted" style="font-size:12px">Run rate '+(pb.balls?(s.r*6/pb.balls).toFixed(2):'0.00')+'</div>')+'</div>';}).join('');
+  let cmp='';
+  if(lines.length===2&&lines.every(l=>pb.balls<=l.balls)){
+    const a=gScoreAt(lines[0],pb.balls),b=gScoreAt(lines[1],pb.balls),d=a.r-b.r;
+    cmp='<div style="padding:8px 0;border-top:1px solid rgba(127,127,127,.25);font-size:14px">'+(d===0?'The scores were level at '+pb.text+' overs.':'<b>'+esc((d>0?lines[0]:lines[1]).name)+'</b> were '+Math.abs(d)+' run'+(Math.abs(d)===1?'':'s')+' ahead at '+pb.text+' overs.')+'</div>';
+  }
+  return rows+cmp;
+}
+function graphPanel(inns,limit,note,live){
   const lines=gBuild(inns).filter(l=>l.pts.length>0);
-  if(!lines.length||lines.every(l=>l.balls===0&&!l.pts.some(p=>p.o))) return '<section class="panel pad"><h3>Graphs</h3><p class="muted">'+(note||'No balls bowled yet. The graph appears as soon as the first ball is scored.')+'</p></section>';
-  const legend='<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 6px;font-size:13px">'+lines.map(l=>'<span><svg width="30" height="10" aria-hidden="true" style="vertical-align:middle"><line x1="1" x2="29" y1="5" y2="5" stroke="'+G_COL[l.idx%2]+'" stroke-width="2.2"'+(l.idx%2?' stroke-dasharray="7 4"':'')+'/><circle cx="15" cy="5" r="3" fill="'+G_COL[l.idx%2]+'"/></svg> <b>'+esc(l.name)+'</b></span>').join('')+
-    '<span><svg width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true" style="vertical-align:middle"><path d="M0 -6 L6 0 L0 6 L-6 0 Z" fill="#111"/></svg> Wicket</span></div>';
+  if(!lines.length||lines.every(l=>l.balls===0&&!l.pts.some(p=>p.o))) return '<section class="panel pad"><h3>Graphs</h3><p class="muted">'+(note||'No balls bowled yet. The graph appears as soon as the first ball is scored.')+'</p></section>'+(live?winProbHtml(live.A):'');
+  const legend='<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 6px;font-size:13px">'+lines.map(l=>'<span><svg width="30" height="10" aria-hidden="true" style="vertical-align:middle"><line x1="1" x2="29" y1="5" y2="5" stroke="'+G_COL[l.idx%2]+'" stroke-width="2.2"'+(l.idx%2?' stroke-dasharray="7 4"':'')+'/><circle cx="15" cy="5" r="3.2" fill="'+G_COL[l.idx%2]+'"/></svg> <b>'+esc(l.name)+'</b></span>').join('')+
+    '<span><svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true" style="vertical-align:middle"><circle r="6.5" fill="#111"/><text y="3.2" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff">W</text></svg> Wicket</span></div>';
   const rows=lines.map(l=>'<tr><td><span class="name">'+esc(l.name)+'</span></td><td class="n"><b>'+l.runs+'/'+l.wkts+'</b></td><td class="n">'+fmtOvers(l.balls)+'</td><td class="n">'+(l.balls?rate(l.runs,l.balls).toFixed(2):'–')+'</td><td class="n">'+l.dots+(l.balls?' ('+(l.dots*100/l.balls).toFixed(0)+'%)':'')+'</td><td class="n">'+l.fours+'/'+l.sixes+'</td></tr>').join('');
-  return '<section class="panel pad"><h3>Score progression</h3>'+legend+graphChart(lines,limit)+
-    '<p class="muted" style="margin:6px 0 0;font-size:12px">Each dot is the score at the end of an over. Diamonds mark wickets.'+(inns.some(x=>x.so)?' Super Overs are not shown.':'')+'</p></section>'+
+  const chart='<section class="panel pad"><h3>Score progression</h3>'+legend+graphChart(lines,limit)+
+    '<p class="muted" style="margin:6px 0 0;font-size:12px">Each dot is the score at the end of an over. A black circle marks a wicket.'+(inns.some(x=>x.so)?' Super Overs are not shown.':'')+'</p></section>';
+  const extra=live?winProbHtml(live.A)+'<section class="panel pad"><h3>Score at a ball</h3><input id="gq" data-f="gq" value="'+esc(ui.gq||'')+'" placeholder="Type a ball, e.g. 13.2" inputmode="decimal" autocomplete="off" aria-label="Search for a ball, for example 13.2" style="width:100%;box-sizing:border-box"><div id="gres">'+gSearchHtml()+'</div></section>':'';
+  return chart+extra+
     '<section class="panel"><h3>Key numbers</h3><div class="tbl-wrap"><table><thead><tr><th>Team</th><th>Score</th><th>Ov</th><th>RR</th><th>Dots</th><th>4s/6s</th></tr></thead><tbody>'+rows+'</tbody></table></div><p class="muted" style="margin:6px 14px 12px;font-size:12px">RR is runs per over. A dot is a ball with no run scored (wides and no-balls are not counted as balls).</p></section>';
 }
 function liveInns(){return M.innings.map((x,i)=>({i:i,team:M.teams[x.bat].name,so:x.so||0,evs:(x.events||[]).filter(gIsBall)}));}
-function graphsTab(){return graphPanel(liveInns(),M.overs||0);}
+function graphsTab(A){return graphPanel(liveInns(),M.overs||0,null,{A:A});}
 /* The same picture for a saved match, rebuilt from the saved scorecard and ball-by-ball rows (the same rows kept in the Ball by ball tab of the sheet). */
 function histInns(r){
   let cards=[],rows=[];
@@ -3243,6 +3329,7 @@ document.addEventListener('click',e=>{
 function updateToss(){document.querySelectorAll('[data-tn]').forEach(el=>{el.textContent=tn(+el.dataset.tn);});}
 document.addEventListener('input',e=>{
   if(!SYNC_ADDR&&e.target.dataset&&e.target.dataset.f==='sync'){SYNC.url=e.target.value.trim();persistSync();SYNC.last=null;syncTry=0;clearTimeout(syncRetryT);clearTimeout(syncUrlT);SYNC.ready=!SYNC.url;if(SYNC.url) syncUrlT=setTimeout(()=>syncStart(()=>syncPush(true)),1200);if(/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/(exec|dev)$/.test(SYNC.url)&&!M){ui.syncDlg=false;render();}return;}
+  if(e.target.dataset&&e.target.dataset.f==='gq'){ui.gq=e.target.value;const l=$('gres');if(l&&M) l.innerHTML=gSearchHtml();return;}
   if(e.target.dataset&&e.target.dataset.f==='ctsearch'){ui.ctnew.q=e.target.value;const l=$('ctbricks');if(l) l.innerHTML=brickListHtml();return;}
   if(e.target.dataset&&e.target.dataset.f==='psq'){ui.psq=e.target.value;const l=$('psres');if(l) l.innerHTML=psResultsHtml();return;}
   if(e.target.dataset&&e.target.dataset.f==='psearch'){ui.pickQ=e.target.value;const l=$('plist');if(l&&ui.pickK!=null) l.innerHTML=pickListHtml(ui.pickK);return;}

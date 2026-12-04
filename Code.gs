@@ -827,7 +827,7 @@ function pad_(row, width) {
   return r;
 }
 
-var CODE_VERSION = '2026-12-02a';
+var CODE_VERSION = '2026-12-04a';
 function out_(obj) {
   if (obj && typeof obj === 'object') obj.v = CODE_VERSION;
   return ContentService
