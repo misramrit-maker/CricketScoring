@@ -588,14 +588,17 @@ let DB=null,pendingOps=[],chain=Promise.resolve();
 function byName(a,b){return a.name.localeCompare(b.name,undefined,{sensitivity:'base'});}
 const HISTKEY='cricketscorer.hist.v1',SYNCKEY='cricketscorer.sync.v1';
 /* ===== PASTE YOUR SYNC_URL HERE (the Google Apps Script web app URL ending in /exec) ===== */
-const SYNC_URL='';
+const SYNC_URL='https://script.google.com/macros/s/AKfycbwFiLlEvokZciYaF7fTBOqPAeKxjjdRyRR81qSy5lNTy1JhRflnvouAjOb_7h4iQ9QLvQ/exec';
 /* The address is taken from the line above (spaces and quotes are ignored). If that line is empty, the first Google Apps Script web app address found anywhere in this file is used, so it still works if it was pasted a line too high or low. */
 const SYNC_ADDR=(function(){
   let u=String(SYNC_URL||'').replace(/^[\s'"]+|[\s'"]+$/g,'');
   if(!u){try{const m=document.documentElement.outerHTML.match(/https:\/\/script\.google\.com\/[-A-Za-z0-9_./]+?\/(?:exec|dev)(?![A-Za-z0-9_])/);if(m) u=m[0];}catch(e){}}
   return u;
 })();
-const BUILD='2026-12-23b';
+const BUILD='2026-12-23c';
+const WARN_AFTER=45000;
+/* The oldest Code.gs this app can work with. Only raised when Code.gs gains something the app depends on, so an ordinary app update never asks for a redeploy. */
+const MIN_SCRIPT='2026-11-17f';
 let HIST=[];const SYNC={url:SYNC_ADDR,status:'',sheet:'',state:'idle',last:null,hide:null,ready:true};
 const STATEKEY='cricketscorer.stateat.v1';
 let STATEAT='';try{STATEAT=localStorage.getItem(STATEKEY)||'';}catch(e){}
@@ -961,6 +964,12 @@ function syncIndHtml(){
 }
 function setSync(st){
   SYNC.state=st;clearTimeout(SYNC.hide);
+  /* A failure only counts as a problem worth a warning if it lasts: a dropped signal or a slow reply that sorts itself out never shows one. */
+  if(st==='done'){SYNC.failSince=0;clearTimeout(SYNC.warnT);}
+  else if(st==='fail'){
+    if(!SYNC.failSince) SYNC.failSince=Date.now();
+    clearTimeout(SYNC.warnT);SYNC.warnT=setTimeout(paintWarn,WARN_AFTER+500);
+  }
   paintSync();
 }
 function paintSync(){const el=document.getElementById('syncind');if(el) el.outerHTML=syncIndHtml();paintWarn();}
@@ -1142,8 +1151,15 @@ function sheetStatus(action){
 /* Notes whether the Google script answered, and whether it is the current version, so a setup problem shows on screen instead of failing quietly. */
 function noteReply(d){
   const was=SYNC.noreply+'|'+SYNC.old;
-  if(d&&typeof d==='object'&&d.ok!==undefined){SYNC.noreply=false;SYNC.old=(d.v!==BUILD);}
-  else SYNC.noreply=true;
+  if(d&&typeof d==='object'&&d.ok!==undefined){
+    SYNC.misses=0;SYNC.noreply=false;
+    /* Only a script OLDER than this app is a problem. A newer script just means this device has not refreshed the app yet, and sync still works. */
+    SYNC.old=String(d.v||'')<MIN_SCRIPT;
+  }else{
+    /* One unanswered request is normal (weak signal, phone asleep, slow Google). It is only a setup problem when it keeps happening while online. */
+    SYNC.misses=(SYNC.misses||0)+1;
+    SYNC.noreply=SYNC.misses>=4&&(typeof navigator==='undefined'||navigator.onLine!==false);
+  }
   if(was!==SYNC.noreply+'|'+SYNC.old) paintWarn();
 }
 function syncWarnHtml(){
@@ -1151,7 +1167,7 @@ function syncWarnHtml(){
   let m='';
   if(SYNC.noreply) m='This device cannot read answers from your Sync URL, so data will not share between devices. In Apps Script choose Deploy &gt; Manage deployments &gt; Edit, set Execute as: Me and Who has access: Anyone, pick Version: New version, then Deploy. Check that the URL ends in /exec.';
   else if(SYNC.old) m='Your Google Apps Script is an older version than this app, so data may not share or remove properly. Paste the latest Code.gs into Apps Script, then choose Deploy &gt; Manage deployments &gt; Edit &gt; Version: New version &gt; Deploy.';
-  else if(SYNC.state==='fail') m='Sync problem: '+esc(SYNC.status||'could not reach the spreadsheet script.');
+  else if(SYNC.state==='fail'&&SYNC.failSince&&Date.now()-SYNC.failSince>=WARN_AFTER) m='Sync problem: '+esc(SYNC.status||'could not reach the spreadsheet script.');
   return '<div id="syncwarn">'+(m?'<section class="panel pad nosync" role="alert"><h3>Sync needs attention</h3><p class="note" style="margin:0">'+m+'</p></section>':'')+'</div>';
 }
 function paintWarn(){const el=document.getElementById('syncwarn');if(el) el.outerHTML=syncWarnHtml();}
@@ -1170,16 +1186,16 @@ function syncDone(b,note){
   SYNC.status='Last sent '+new Date().toLocaleTimeString()+' '+(note||'(the page cannot read the reply, so check your sheet).');
   setSync('done');if(ui.hist) render();
 }
-function syncFail(msg){
-  SYNC.status=msg;setSync('fail');if(ui.hist) render();
+function syncFail(msg,hard){
+  SYNC.status=msg;if(hard) SYNC.failSince=Date.now()-WARN_AFTER-1000;setSync('fail');if(ui.hist) render();
   /* Try again on its own a few times, a short wait each time longer than the last. */
   clearTimeout(syncRetryT);
   if(syncTry<4&&SYNC.url){syncTry++;syncRetryT=setTimeout(()=>{if(SYNC.url) syncPush(true);},Math.min(30000,2000*Math.pow(2,syncTry)));}
 }
 function syncPush(force,leaving){
   if(!SYNC.url||SYNC.ready===false) return Promise.resolve();
-  let u;try{u=new URL(SYNC.url);if(u.protocol!=='https:'&&u.protocol!=='http:') throw 0;}catch(e){syncTry=4;syncFail('That Sync URL does not look like a web address.');return Promise.resolve();}
-  if(/\/dev\/?$/.test(u.pathname)){syncTry=4;syncFail('That Sync URL ends in /dev. Use the web app URL that ends in /exec.');return Promise.resolve();}
+  let u;try{u=new URL(SYNC.url);if(u.protocol!=='https:'&&u.protocol!=='http:') throw 0;}catch(e){syncTry=4;syncFail('That Sync URL does not look like a web address.',true);return Promise.resolve();}
+  if(/\/dev\/?$/.test(u.pathname)){syncTry=4;syncFail('That Sync URL ends in /dev. Use the web app URL that ends in /exec.',true);return Promise.resolve();}
   /* Send one copy at a time, so an older copy can never reach the sheet after a newer one. A change made meanwhile is sent right after. */
   if(!leaving&&SYNC.busy&&Date.now()<SYNC.busy){SYNC.again=true;return Promise.resolve();}
   let b;try{b=buildSync();}catch(e){syncFail('Could not prepare the data to send ('+(e&&e.message?e.message:'error')+').');return Promise.resolve();}
@@ -1208,7 +1224,7 @@ function syncPush(force,leaving){
       if(v.r==='ok'){SYNC.miss=0;syncDone(b,'and confirmed by your sheet.');}
       else if(v.r==='newer'){syncDone(b,'(another device has newer data, so it is being loaded here).');pullState();}
       else if(v.r==='unreadable') syncDone(b,'(sent, but this page could not read the sheet script\'s reply, so check your sheet).');
-      else if(v.r==='problem') syncFail('The script could not open your spreadsheet: '+v.msg);
+      else if(v.r==='problem') syncFail('The script could not open your spreadsheet: '+v.msg,true);
       else if(!SYNC.miss){SYNC.miss=1;SYNC.again=true;}
       else{SYNC.miss=0;syncDone(b,'(sent, but the sheet script did not confirm it yet. If the sheet is empty, redeploy Code.gs with Deploy > Manage deployments > Edit > New version, "Execute as: Me", "Who has access: Anyone").');}
     });
