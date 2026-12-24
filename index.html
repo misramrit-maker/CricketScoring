@@ -219,7 +219,7 @@ h1{font-family:var(--font-display);font-size:34px;line-height:1.05;margin:0 0 6p
 .prow .btn{flex:none;min-width:76px}
 .prow .pm{font-family:var(--font-data);font-size:13px;font-weight:500;color:var(--muted);flex:none}
 .prow.on .pm{min-width:26px;height:26px;border-radius:13px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center}
-.addrow{display:flex;gap:8px;margin-top:10px}
+.addrow{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .addrow input{flex:1;min-width:0}
 .addrow .btn{flex:none}
 .rowline{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid var(--line)}
@@ -353,7 +353,7 @@ function chipFor(ev){
 function compute(M,inn,target){
   const S={runs:0,wkts:0,balls:0,extras:{wd:0,nb:0,b:0,lb:0},bat:{},bowl:{},order:[],bowlOrder:[],fow:[],log:[],
     striker:null,non:null,bowler:null,lastBowler:null,thisOver:[],overDone:false,started:false,
-    done:false,reason:'',target:target==null?null:target,curOverBowlerRuns:0};
+    done:false,reason:'',target:target==null?null:target,curOverBowlerRuns:0,pp:[],partners:[]};
   S.nBat=teamXi(M,inn.bat);
   S.maxW=inn.so?Math.min(2,S.nBat-1):S.nBat-1;
   if(!inn.openers) return S;
@@ -361,6 +361,10 @@ function compute(M,inn,target){
   const ensureBat=i=>{if(!S.bat[i]){S.bat[i]={idx:i,runs:0,balls:0,fours:0,sixes:0,out:false,how:'',by:null,f:null};S.order.push(i);}return S.bat[i];};
   const ensureBowl=i=>{if(!S.bowl[i]){S.bowl[i]={idx:i,balls:0,runs:0,maidens:0,wkts:0,wd:0,nb:0};S.bowlOrder.push(i);}return S.bowl[i];};
   S.striker=inn.openers[0];S.non=inn.openers[1];ensureBat(S.striker);ensureBat(S.non);
+  /* Partnerships: every pair of batters at the crease, from the moment they come together until one of them is out. */
+  S.pp=[];
+  const newPair=(x,y)=>{const px=S.order.indexOf(x)+1,py=S.order.indexOf(y)+1;return px<=py?{a:x,b:y,pa:px,pb:py,r:0,bl:0,ar:0,ab:0,br:0,bb:0,ex:0}:{a:y,b:x,pa:py,pb:px,r:0,bl:0,ar:0,ab:0,br:0,bb:0,ex:0};};
+  let cp=newPair(S.striker,S.non);
   for(const ev of inn.events){
     if(ev.t==='bowler'){
       if(S.bowler!=null){
@@ -388,6 +392,10 @@ function compute(M,inn,target){
       default:total=r;batRuns=r;faced=true;bowlerRuns=r;
     }
     const st=S.bat[S.striker],bw=S.bowl[S.bowler];
+    if(cp){
+      cp.r+=total;cp.ex+=total-batRuns;if(legal) cp.bl++;
+      if(S.striker===cp.a){cp.ar+=batRuns;if(faced) cp.ab++;}else if(S.striker===cp.b){cp.br+=batRuns;if(faced) cp.bb++;}
+    }
     S.runs+=total;
     if(faced) st.balls++;
     st.runs+=batRuns;
@@ -406,12 +414,14 @@ function compute(M,inn,target){
       if(credit) bw.wkts++;
       S.wkts++;
       S.fow.push({w:S.wkts,score:S.runs,idx:w.out,ov:fmtOvers(S.balls)});
+      if(cp){cp.out=w.out;cp.sc=S.runs;cp.wk=S.wkts;S.pp.push(cp);}
     }
     if(r%2===1){const t=S.striker;S.striker=S.non;S.non=t;}
     if(ev.w){
       if(S.striker===ev.w.out) S.striker=ev.w.next;
       else if(S.non===ev.w.out) S.non=ev.w.next;
       if(ev.w.next!=null) ensureBat(ev.w.next);
+      if(cp){const stay=ev.w.out===cp.a?cp.b:cp.a;cp=ev.w.next!=null?newPair(stay,ev.w.next):null;}
     }
     const chip=chipFor(ev);
     S.thisOver.push(chip);
@@ -423,6 +433,8 @@ function compute(M,inn,target){
       S.lastBowler=S.bowler;S.bowler=null;S.overDone=true;
     }
   }
+  S.pcur=(cp&&(cp.bl>0||cp.r>0))?cp:null;
+  S.partners=S.pp.concat(S.pcur?[S.pcur]:[]);
   S.bowlOrder=S.bowlOrder.filter(i=>S.bowl[i].balls>0||S.bowl[i].runs>0||i===S.bowler);
   S.allOut=S.wkts>=S.maxW;
   S.oversUp=!!ovLimit(M,inn)&&S.balls>=ovLimit(M,inn)*6;
@@ -588,17 +600,17 @@ let DB=null,pendingOps=[],chain=Promise.resolve();
 function byName(a,b){return a.name.localeCompare(b.name,undefined,{sensitivity:'base'});}
 const HISTKEY='cricketscorer.hist.v1',SYNCKEY='cricketscorer.sync.v1';
 /* ===== PASTE YOUR SYNC_URL HERE (the Google Apps Script web app URL ending in /exec) ===== */
-const SYNC_URL='https://script.google.com/macros/s/AKfycbwFiLlEvokZciYaF7fTBOqPAeKxjjdRyRR81qSy5lNTy1JhRflnvouAjOb_7h4iQ9QLvQ/exec';
+const SYNC_URL='';
 /* The address is taken from the line above (spaces and quotes are ignored). If that line is empty, the first Google Apps Script web app address found anywhere in this file is used, so it still works if it was pasted a line too high or low. */
 const SYNC_ADDR=(function(){
   let u=String(SYNC_URL||'').replace(/^[\s'"]+|[\s'"]+$/g,'');
   if(!u){try{const m=document.documentElement.outerHTML.match(/https:\/\/script\.google\.com\/[-A-Za-z0-9_./]+?\/(?:exec|dev)(?![A-Za-z0-9_])/);if(m) u=m[0];}catch(e){}}
   return u;
 })();
-const BUILD='2026-12-23c';
+const BUILD='2026-12-24a';
 const WARN_AFTER=45000;
 /* The oldest Code.gs this app can work with. Only raised when Code.gs gains something the app depends on, so an ordinary app update never asks for a redeploy. */
-const MIN_SCRIPT='2026-11-17f';
+const MIN_SCRIPT='2026-12-24a';
 let HIST=[];const SYNC={url:SYNC_ADDR,status:'',sheet:'',state:'idle',last:null,hide:null,ready:true};
 const STATEKEY='cricketscorer.stateat.v1';
 let STATEAT='';try{STATEAT=localStorage.getItem(STATEKEY)||'';}catch(e){}
@@ -686,9 +698,25 @@ function remote(op){
   if(DB) chain=chain.then(()=>op(DB)).catch(()=>{toast('Could not save. You may have view-only access to this page.');});
   else if(LIB.mode==='loading') pendingOps.push(op);
 }
-function libPutPlayer(id,name){
+const HANDS=['RHB','LHB','Ambidextrous'];
+function handOf(v){
+  const x=String(v||'').replace(/[\s.\-_]/g,'');
+  if(/^(rhb|right|r)/i.test(x)) return 'RHB';
+  if(/^(lhb|left|l)/i.test(x)) return 'LHB';
+  if(/^(amb|both|either)/i.test(x)) return 'Ambidextrous';
+  return '';
+}
+function handByName(nm){const p=LIB.players.find(x=>x.name.toLowerCase()===String(nm).toLowerCase());return p?handOf(p.hand):'';}
+function libSetHand(id,hand){
+  const p=LIB.players.find(x=>x.id===id),h=handOf(hand);
+  if(!p||handOf(p.hand)===h) return;
+  if(h) p.hand=h;else delete p.hand;
+  p.u=nowIso();persistLib();syncSoon();
+}
+function libPutPlayer(id,name,hand){
   const i=LIB.players.findIndex(p=>p.id===id);
-  const u=nowIso();if(i>=0){LIB.players[i].name=name;LIB.players[i].u=u;}else LIB.players.push({id:id,name:name,u:u});
+  const u=nowIso(),h=handOf(hand);
+  if(i>=0){LIB.players[i].name=name;if(hand!==undefined){if(h) LIB.players[i].hand=h;else delete LIB.players[i].hand;}LIB.players[i].u=u;}else{const np={id:id,name:name,u:u};if(h) np.hand=h;LIB.players.push(np);}
   LIB.players.sort(byName);persistLib();syncSoon();
   remote(db=>db.doc('players/'+id).set({name:name}));
 }
@@ -831,6 +859,7 @@ function syncAdders(o){
       const il=c.so?innNameSo(i,c.so):i+1;
       o.inn.push([id,date,name,il,c.bat,c.runs,c.wkts,fmtOvers(c.balls),(ex.wd||0)+(ex.nb||0)+(ex.b||0)+(ex.lb||0),(c.fow||[]).join(', ')]);
       (c.rows||[]).forEach(x=>o.bat.push([id,date,name,il,c.bat,x.n,x.how,x.r,x.b,x.f,x.s,x.b?+(x.r*100/x.b).toFixed(1):'']));
+      (c.pp||[]).forEach(p=>o.pp.push([id,date,name,il,c.bat,p.u?'Unbroken':p.k,'No.'+p.pa+' & No.'+p.pb,p.a,p.b,p.r,p.bl,p.ar,p.ab,p.br,p.bb,p.ex,p.u?'Not out':'Out: '+p.o,p.s+'/'+p.w,p.ha||'',p.hb||'']));
       (c.bowlers||[]).forEach(w=>o.bowl.push([id,date,name,il,c.bowl,w.n,fmtOvers(w.b),w.m,w.r,w.w,w.wd,w.nb,w.b?+(w.r*6/w.b).toFixed(2):'']));
     });
   };
@@ -842,7 +871,7 @@ let SYNCHIST=null;
 function syncHistParts(){
   const key=HIST.map(r=>r.id+'|'+(r.card||'').length+'|'+(r.bb||'').length+'|'+(r.lu||'').length+'|'+(r.result||'')).join(';');
   if(SYNCHIST&&SYNCHIST.key===key) return SYNCHIST.v;
-  const o={inn:[],bat:[],bowl:[],lu:[],bb:[],gr:[],gs:[]},ad=syncAdders(o);
+  const o={inn:[],bat:[],bowl:[],lu:[],bb:[],gr:[],gs:[],pp:[]},ad=syncAdders(o);
   HIST.slice().reverse().forEach(r=>{
     let cards=[],l=[],rows=[];
     try{cards=JSON.parse(r.card||'[]')||[];}catch(e){}
@@ -864,7 +893,7 @@ function progressMatches(){
 }
 function withMatch(m,fn){const sv=M;M=m;try{return fn();}finally{M=sv;}}
 function syncCards(){
-  const v=syncHistParts(),o={inn:v.inn.slice(),bat:v.bat.slice(),bowl:v.bowl.slice(),lu:v.lu.slice(),bb:v.bb.slice(),gr:v.gr.slice(),gs:v.gs.slice()};
+  const v=syncHistParts(),o={inn:v.inn.slice(),bat:v.bat.slice(),bowl:v.bowl.slice(),lu:v.lu.slice(),bb:v.bb.slice(),gr:v.gr.slice(),gs:v.gs.slice(),pp:v.pp.slice()};
   progressMatches().forEach(pm=>withMatch(pm.m,()=>{
     try{
       const ad=syncAdders(o),A=analyse(),date=(M.recAt||M.savedAt||new Date().toISOString()).slice(0,10),name=M.teams[0].name+' v '+M.teams[1].name+' (in progress)';
@@ -923,7 +952,7 @@ function buildSync(){
   progressMatches().forEach(pm=>withMatch(pm.m,()=>{
     try{const j=tossData(),nm=M.teams[0].name+' v '+M.teams[1].name+' (in progress)';tossRows.unshift(['In progress',(M.recAt||M.savedAt||new Date().toISOString()).slice(0,10),nm,M.format||'',j.mode,j.caller,j.call,j.landed,j.winner,j.choice,tossText(),'']);}catch(e){}
   }));
-  const players=LIB.players.map(x=>[x.id,x.name,LIB.teams.filter(t=>t.playerIds.indexOf(x.id)>=0).map(t=>t.name).join(', ')]);
+  const players=LIB.players.map(x=>[x.id,x.name,LIB.teams.filter(t=>t.playerIds.indexOf(x.id)>=0).map(t=>t.name).join(', '),handOf(x.hand)]);
   const teams=LIB.teams.map(x=>[x.id,x.name,x.playerIds.map(nm).filter(Boolean).join(', '),nm(x.capId),nm(x.wkId),x.playerIds.filter(i=>libName(i)!=null).join(','),catOf(x)]);
   const liveHead=['Match','Innings','Event #','Type','Ball kind','Runs','Bowler','Wicket','Batter out','Fielder','Bowler id'];
   const core=coreObj();const o={app:'CricketScorer',dev:DEVICE,
@@ -933,7 +962,7 @@ function buildSync(){
     head:CSVHEAD,rows:HIST.slice().reverse().map(histRow),
     liveHead:liveHead,live:live,
     tabs:[
-      {name:'Players',head:['Id','Name','Teams'],rows:players},
+      {name:'Players',head:['Id','Name','Teams','Batting hand'],rows:players},
       {name:'Teams',head:['Id','Team','Players','Captain','Wicketkeeper','Player ids','Category'],rows:teams},
       {name:'Matches',head:['Match ID'].concat(CSVHEAD),rows:HIST.slice().reverse().map(r=>[r.id].concat(histRow(r)))},
       {name:'Innings',head:['Match ID','Date','Match','Innings','Batting team','Runs','Wickets','Overs','Extras','Fall of wickets'],rows:c.inn},
@@ -943,6 +972,7 @@ function buildSync(){
       {name:'Lineups',head:['Match ID','Date','Match','Team','Player','Role','Status'],rows:c.lu},
       {name:'Ball by ball',head:['Match ID','Date','Match','Innings','Event #','Type','Ball kind','Runs','Bowler','Wicket','Batter out','Fielder'],rows:c.bb},
       {name:'Graphs',head:['Match ID','Date','Match','Innings','Team','Over','Runs in over','Wickets in over','Dot balls in over','Score','Wickets','Overs','Run rate'],rows:c.gr},
+      {name:'Partnerships',head:['Match ID','Date','Match','Innings','Team','Wicket','Batting pair','Batter 1','Batter 2','Runs','Balls','Batter 1 runs','Batter 1 balls','Batter 2 runs','Batter 2 balls','Extras','Status','Score at end','Batter 1 hand','Batter 2 hand'],rows:c.pp},
       {name:'Graph summary',head:['Match ID','Date','Match','Innings','Team','Runs','Wickets','Overs','Run rate','Dot balls','Dot ball %','Fours','Sixes'],rows:c.gs},
       {name:'Live',head:liveHead,rows:live},
       {name:'Current match',head:['Match','Format','Overs','Toss','Tournament','Score','Status','Team A','Captain A','Wicketkeeper A','Team B','Captain B','Wicketkeeper B','Toss called by','Call','Bat flip landed','Toss won by','Chose to'],rows:cur},
@@ -996,16 +1026,16 @@ function mergeSheetLib(d){
   if(!d||d.ok===false) return 0;
   let n=0;
   const byName=nm=>LIB.players.find(p=>p.name.toLowerCase()===String(nm).toLowerCase());
-  const ensure=(nm,wantId)=>{
+  const ensure=(nm,wantId,wantHand)=>{
     let p=byName(nm);
     if(!p){
       if(wantId&&DEL['p:'+String(wantId)]) return '';
       const id=wantId&&!LIB.players.some(x=>x.id===String(wantId))?String(wantId):newId('p');
-      libPutPlayer(id,nm);p={id:id,name:nm};n++;
+      libPutPlayer(id,nm,wantHand);p={id:id,name:nm};n++;
     }
     return p.id;
   };
-  (d.players||[]).forEach(r=>{const nm=normName(r&&r[1]);if(nm) ensure(nm,r[0]);});
+  (d.players||[]).forEach(r=>{const nm=normName(r&&r[1]);if(nm){const id=ensure(nm,r[0],r[3]);const pl=id&&LIB.players.find(x=>x.id===id);if(pl&&!handOf(pl.hand)&&handOf(r[3])){libSetHand(id,r[3]);n++;}}});
   (d.teams||[]).forEach(r=>{
     const name=normName(r&&r[1]);if(!name) return;
     const names=String(r[2]||'').split(',').map(normName).filter(Boolean);
@@ -1271,7 +1301,7 @@ function histCardHtml(){
   const toggle=have.length>1?'<div class="seg">'+have.map(i=>'<button class="opt" data-act="hist-inn" data-v="'+i+'" aria-pressed="'+(vi===i)+'">'+innNameSo(i,cards[i].so)+': '+esc(cards[i].bat)+'</button>').join('')+'</div>':'';
   const body=have.length?cardPanels(cards[vi]):'<section class="panel pad"><p class="muted">The detailed scorecard was not saved for this match, because it was played before scorecards were stored. This is the summary that was saved.</p><pre style="white-space:pre-wrap;font-family:var(--font-data);font-size:13px;margin:8px 0 0">'+esc(r.summary||'')+'</pre></section>';
   return head+'<section class="panel pad"><h1>'+esc(r.t1)+' v '+esc(r.t2)+'</h1><div class="when muted"><b>'+esc(d||'No date')+'</b> &middot; '+(r.tn?'Tournament match':'Regular match')+' &middot; '+esc(r.format)+(r.overs?' &middot; '+esc(r.overs)+' ov':'')+(r.tn?' &middot; '+esc(r.tn):'')+'</div>'+
-    '<p class="big" style="margin-top:8px">'+esc(r.result||'In progress')+'</p>'+(r.scores||[]).map(x=>'<div class="sc" style="font-family:var(--font-data);font-size:13px">'+esc(x)+'</div>').join('')+'<p class="note">'+esc(r.toss)+'</p></section>'+tabsH+(htab==='graphs'?graphPanel(histInns(r),parseInt(r.overs,10)||0,have.length?'The ball-by-ball record of this match was not saved, so there is no graph for it.':'No scorecard was saved for this match, so there is no graph for it.'):toggle+tossPanel(r.toss,r.tj)+body)+'</div>';
+    '<p class="big" style="margin-top:8px">'+esc(r.result||'In progress')+'</p>'+(r.scores||[]).map(x=>'<div class="sc" style="font-family:var(--font-data);font-size:13px">'+esc(x)+'</div>').join('')+'<p class="note">'+esc(r.toss)+'</p></section>'+tabsH+(htab==='graphs'?graphPanel(histInns(r),parseInt(r.overs,10)||0,have.length?'The ball-by-ball record of this match was not saved, so there is no graph for it.':'No scorecard was saved for this match, so there is no graph for it.',null,histPartnerships(r)):toggle+tossPanel(r.toss,r.tj)+body)+'</div>';
 }
 function seriesCardHtml(T,g){
   const na=tName(T,g.a),nb=tName(T,g.b);
@@ -1509,7 +1539,7 @@ function pickerHtml(k){
       '<button class="btn small danger" data-act="unpick" data-k="'+k+'" data-id="'+esc(id)+'" aria-label="Remove '+esc(libName(id))+' from this team">&times;</button></li>').join('')+
       '</ol><p class="note">'+(k==='e'?'The full squad can have up to 72 players. When you pick a team for a match you choose up to 16 of them.':''+(iplSquad(k)?'IPL needs all 16: the 11 who play and 5 substitutes, because each team uses an impact player.':'Pick 11 to 16 players for this match. The 5 extra substitutes are optional.')+' The first 11 play and the rest are substitutes. Batters go in at the fall of a wicket in this order, and you can pick someone else at that moment.')+' Tap a name to rename a player. The cross removes them from this team and keeps them saved.</p></div>':'')+
     (k!=='e'&&p.sel.length?'<div class="grid2">'+roleSel('cap','Captain',p.cap||'')+roleSel('wkp','Wicketkeeper',p.wk||'')+'</div><p class="note">Caught behind goes straight to the wicketkeeper, so you do not pick a fielder for it.</p>':'')+
-    '<div class="addrow"><input id="np-'+k+'" data-k="'+k+'" data-f="newp" value="'+esc(p.newp)+'" maxlength="40" autocomplete="off" placeholder="Add a player not on the list" aria-label="New player name"><button class="btn small primary" data-act="add-player" data-k="'+k+'">Add &amp; select</button></div>';
+    '<div class="addrow"><input id="np-'+k+'" data-k="'+k+'" data-f="newp" value="'+esc(p.newp)+'" maxlength="40" autocomplete="off" placeholder="Add a player not on the list" aria-label="New player name" style="flex:1 1 100%">'+handSelect(ui.newHand,'data-f="newhand"','Batting hand of the new player')+'<button class="btn small primary" data-act="add-player" data-k="'+k+'">Add &amp; select</button></div>';
 }
 function pickListHtml(k){
   const p=pk(k),other=otherSel(k),q=(ui.pickQ||'').trim().toLowerCase();
@@ -1566,6 +1596,7 @@ function pickTeam(k,id){
   p.cap=p.sel.indexOf(t.capId)>=0?t.capId:'';
   p.wk=p.sel.indexOf(t.wkId)>=0?t.wkId:'';
 }
+const handSelect=(cur,attrs,label)=>'<select '+attrs+' aria-label="'+label+'" style="width:auto;flex:0 0 auto;min-width:122px;min-height:36px;font-size:14px;padding-left:8px">'+'<option value="">'+(attrs.indexOf('data-id')>=0?'Set hand':'Batting hand')+'</option>'+HANDS.map(h=>'<option value="'+h+'"'+(handOf(cur)===h?' selected':'')+'>'+h+'</option>').join('')+'</select>';
 function addPlayerTo(k){
   const holder=k==='lib'?ui.squads:pk(k);
   const name=normName(holder.newp);
@@ -1574,7 +1605,8 @@ function addPlayerTo(k){
   const id=ex?ex.id:newId('p');
   if(k==='e') holdSync();
   EDIT_NOW=(k==='e');
-  try{if(!ex) libPutPlayer(id,name);}finally{EDIT_NOW=false;}
+  try{if(!ex) libPutPlayer(id,name,ui.newHand||'');else if(ui.newHand&&!handOf(ex.hand)) libSetHand(ex.id,ui.newHand);}finally{EDIT_NOW=false;}
+  ui.newHand='';
   if(k!=='lib'){
     const p=pk(k);
     if(otherSel(k).indexOf(id)>=0){toast(name+' is already in the other team');holder.newp='';}
@@ -2588,7 +2620,7 @@ function psConfirm(){
 function squadsHtml(){
   const rows=LIB.players.map(p=>{
     const armed=ui.armed==='dp'+p.id;
-    return '<div class="rowline"><input id="rn-'+esc(p.id)+'" data-f="rename" data-id="'+esc(p.id)+'" value="'+esc(p.name)+'" maxlength="40" aria-label="Player name" autocomplete="off">'+
+    return '<div class="rowline" style="flex-wrap:nowrap"><input style="flex:1 1 60px;min-width:60px" id="rn-'+esc(p.id)+'" data-f="rename" data-id="'+esc(p.id)+'" value="'+esc(p.name)+'" maxlength="40" aria-label="Player name" autocomplete="off">'+handSelect(p.hand,'data-f="hand" data-id="'+esc(p.id)+'"','Batting hand of '+esc(p.name))+
       '<button class="btn small'+(armed?' armed':' danger')+'" data-act="'+(armed?'del-player':'del-player-arm')+'" data-id="'+esc(p.id)+'">'+(armed?'Confirm':'Remove')+'</button></div>';
   }).join('');
   const teamCard=t=>{
@@ -2605,7 +2637,7 @@ function squadsHtml(){
   const ed=ui.squads.editor;
   return '<div class="wrap">'+topNav()+'<div class="actions" style="margin-top:12px"><button class="btn primary" data-act="view-teams">View teams</button></div><section class="panel" id="bulkremove"><h3>Remove all</h3>'+removeAllHtml('p')+removeAllHtml('t')+'</section><div class="cols"><div>'+findPlayerHtml()+
     '<section class="panel"><h3>Players <em>'+LIB.players.length+' saved</em></h3>'+
-      '<div style="padding:0 14px 12px">'+storeNote()+'<div class="addrow"><input id="np-lib" data-k="lib" data-f="newp" value="'+esc(ui.squads.newp)+'" maxlength="40" autocomplete="off" placeholder="New player name" aria-label="New player name"><button class="btn small primary" data-act="add-player" data-k="lib">Add player</button></div></div>'+
+      '<div style="padding:0 14px 12px">'+storeNote()+'<div class="addrow"><input id="np-lib" data-k="lib" data-f="newp" value="'+esc(ui.squads.newp)+'" maxlength="40" autocomplete="off" placeholder="New player name" aria-label="New player name" style="flex:1 1 100%">'+handSelect(ui.newHand,'data-f="newhand"','Batting hand of the new player')+'<button class="btn small primary" data-act="add-player" data-k="lib">Add player</button></div></div>'+
       (rows||'<div class="empty">No players saved yet. Add your first player above. They will be there to pick whenever you start a match.</div>')+
     '</section></div><div>'+
     '<section class="panel pad" id="teameditor"><h3>'+(ed.teamId?'Edit team':'Create a team')+'</h3>'+pickerHtml('e')+
@@ -3020,6 +3052,7 @@ function cardData(A,vi){
     subs:bt.map((q,i)=>(!S.bat[i]&&actv.indexOf(i)<0)?q:null).filter(Boolean),
     ex:S.extras,
     fow:S.fow.map(f=>f.w+'-'+f.score+' ('+bt[f.idx]+', '+f.ov+' ov)'),
+    pp:(S.partners||[]).map((p,k)=>({k:k+1,a:bt[p.a],b:bt[p.b],pa:p.pa,pb:p.pb,r:p.r,bl:p.bl,ar:p.ar,ab:p.ab,br:p.br,bb:p.bb,ex:p.ex,o:p.out!=null?bt[p.out]:'',s:p.out!=null?p.sc:S.runs,w:p.out!=null?p.wk:S.wkts,u:p.out==null?1:0,ha:handByName(bt[p.a]),hb:handByName(bt[p.b])})),
     bowlers:S.bowlOrder.map(i=>{const w=S.bowl[i];return {n:bw[i],b:w.balls,m:w.maidens,r:w.runs,w:w.wkts,wd:w.wd,nb:w.nb};})};
 }
 /* One innings as batting and bowling tables. Used for the live scorecard and for saved matches in Match history. */
@@ -3109,20 +3142,57 @@ function gSearchHtml(){
   }
   return rows+cmp;
 }
-function graphPanel(inns,limit,note,live){
+function graphPanel(inns,limit,note,live,pans){
   const lines=gBuild(inns).filter(l=>l.pts.length>0);
-  if(!lines.length||lines.every(l=>l.balls===0&&!l.pts.some(p=>p.o))) return '<section class="panel pad"><h3>Graphs</h3><p class="muted">'+(note||'No balls bowled yet. The graph appears as soon as the first ball is scored.')+'</p></section>'+(live?winProbHtml(live.A):'');
+  if(!lines.length||lines.every(l=>l.balls===0&&!l.pts.some(p=>p.o))) return '<section class="panel pad"><h3>Graphs</h3><p class="muted">'+(note||'No balls bowled yet. The graph appears as soon as the first ball is scored.')+'</p></section>'+(live?winProbHtml(live.A):'')+(pans||'');
   const legend='<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 6px;font-size:13px">'+lines.map(l=>'<span><svg width="30" height="10" aria-hidden="true" style="vertical-align:middle"><line x1="1" x2="29" y1="5" y2="5" stroke="'+G_COL[l.idx%2]+'" stroke-width="2.2"'+(l.idx%2?' stroke-dasharray="7 4"':'')+'/><circle cx="15" cy="5" r="3.2" fill="'+G_COL[l.idx%2]+'"/></svg> <b>'+esc(l.name)+'</b></span>').join('')+
     '<span><svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true" style="vertical-align:middle"><circle r="6.5" fill="#111"/><text y="3.2" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff">W</text></svg> Wicket</span></div>';
   const rows=lines.map(l=>'<tr><td><span class="name">'+esc(l.name)+'</span></td><td class="n"><b>'+l.runs+'/'+l.wkts+'</b></td><td class="n">'+fmtOvers(l.balls)+'</td><td class="n">'+(l.balls?rate(l.runs,l.balls).toFixed(2):'–')+'</td><td class="n">'+l.dots+(l.balls?' ('+(l.dots*100/l.balls).toFixed(0)+'%)':'')+'</td><td class="n">'+l.fours+'/'+l.sixes+'</td></tr>').join('');
   const chart='<section class="panel pad"><h3>Score progression</h3>'+legend+graphChart(lines,limit)+
     '<p class="muted" style="margin:6px 0 0;font-size:12px">Each dot is the score at the end of an over. A black circle marks a wicket.'+(inns.some(x=>x.so)?' Super Overs are not shown.':'')+'</p></section>';
   const extra=live?winProbHtml(live.A)+'<section class="panel pad"><h3>Score at a ball</h3><input id="gq" data-f="gq" value="'+esc(ui.gq||'')+'" placeholder="Type a ball, e.g. 13.2" inputmode="decimal" autocomplete="off" aria-label="Search for a ball, for example 13.2" style="width:100%;box-sizing:border-box"><div id="gres">'+gSearchHtml()+'</div></section>':'';
-  return chart+extra+
+  return chart+extra+(pans||'')+
     '<section class="panel"><h3>Key numbers</h3><div class="tbl-wrap"><table><thead><tr><th>Team</th><th>Score</th><th>Ov</th><th>RR</th><th>Dots</th><th>4s/6s</th></tr></thead><tbody>'+rows+'</tbody></table></div><p class="muted" style="margin:6px 14px 12px;font-size:12px">RR is runs per over. A dot is a ball with no run scored (wides and no-balls are not counted as balls).</p></section>';
 }
+/* ---------- partnerships ---------- */
+const PP_COL=['#2E7D32','#6A1B9A','#9E9E9E'];
+function ordN(n){const v=n%100;return n+((v>=11&&v<=13)?'th':({1:'st',2:'nd',3:'rd'}[n%10]||'th'));}
+/* list = [{label,team,pp}] where pp comes from the saved scorecard of that innings (undefined for a match saved before partnerships existed). */
+function partnershipsHtml(list){
+  const bar=(p,max)=>{
+    const w=v=>(Math.max(0,v)/max*100).toFixed(2);
+    return '<div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:rgba(127,127,127,.18)" role="img" aria-label="'+p.r+' runs: '+esc(p.a)+' '+p.ar+', '+esc(p.b)+' '+p.br+', extras '+p.ex+'">'+
+      '<div style="width:'+w(p.ar)+'%;background:'+PP_COL[0]+'"></div><div style="width:'+w(p.br)+'%;background:'+PP_COL[1]+'"></div><div style="width:'+w(p.ex)+'%;background:'+PP_COL[2]+'"></div></div>';
+  };
+  const hand=h=>h?' <span style="opacity:.7">('+esc(h)+')</span>':'';
+  const legend='<div style="display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;margin:0 0 8px"><span><i style="display:inline-block;width:10px;height:10px;border-radius:5px;background:'+PP_COL[0]+'"></i> First batter</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:5px;background:'+PP_COL[1]+'"></i> Second batter</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:5px;background:'+PP_COL[2]+'"></i> Extras</span></div>';
+  const max=Math.max(1,...list.map(x=>Math.max(0,...(x.pp||[]).map(p=>p.r))));
+  return list.map(x=>{
+    if(!x.pp) return '<section class="panel pad"><h3>Partnerships <em>'+esc(x.team)+' · '+esc(x.label)+' innings</em></h3><p class="muted" style="margin:0">Partnerships were not saved for this match because it was scored before partnerships were added.</p></section>';
+    if(!x.pp.length) return '<section class="panel pad"><h3>Partnerships <em>'+esc(x.team)+' · '+esc(x.label)+' innings</em></h3><p class="muted" style="margin:0">No partnership yet.</p></section>';
+    const rows=x.pp.map(p=>{
+      const rr=p.bl?(p.r*6/p.bl).toFixed(2):'–';
+      return '<div style="padding:10px 0;border-top:1px solid rgba(127,127,127,.25)"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b>'+(p.u?'Unbroken':ordN(p.k)+' wicket')+' &middot; No.'+p.pa+' &amp; No.'+p.pb+'</b><b>'+p.r+' <span style="font-weight:400;opacity:.75">('+p.bl+' balls)</span></b></div>'+
+        bar(p,max)+
+        '<div style="font-size:13px;margin-top:5px"><span style="color:'+PP_COL[0]+'">&#9679;</span> '+esc(p.a)+hand(p.ha)+' <b>'+p.ar+'</b> ('+p.ab+') &nbsp; <span style="color:'+PP_COL[1]+'">&#9679;</span> '+esc(p.b)+hand(p.hb)+' <b>'+p.br+'</b> ('+p.bb+')</div>'+
+        '<div class="muted" style="font-size:12px;margin-top:2px">Extras '+p.ex+' &middot; run rate '+rr+' &middot; '+(p.u?'not out at '+p.s+'/'+p.w:'ended when '+esc(p.o)+' was out, '+p.s+'/'+p.w)+'</div></div>';
+    }).join('');
+    return '<section class="panel pad"><h3>Partnerships <em>'+esc(x.team)+' · '+esc(x.label)+' innings</em></h3>'+legend+'<div style="margin-top:-2px">'+rows+'</div></section>';
+  }).join('');
+}
+function livePartnerships(A){
+  const list=[];
+  A.forEach((S,i)=>{const d=cardData(A,i);if(d) list.push({label:innNameSo(i,d.so||0),team:d.bat,pp:d.pp||[]});});
+  return list.length?partnershipsHtml(list):'';
+}
+function histPartnerships(r){
+  let cards=[];try{cards=JSON.parse(r.card||'[]')||[];}catch(e){}
+  const list=[];
+  cards.forEach((c,i)=>{if(c) list.push({label:innNameSo(i,c.so||0),team:c.bat,pp:Array.isArray(c.pp)?c.pp:undefined});});
+  return list.length?partnershipsHtml(list):'';
+}
 function liveInns(){return M.innings.map((x,i)=>({i:i,team:M.teams[x.bat].name,so:x.so||0,evs:(x.events||[]).filter(gIsBall)}));}
-function graphsTab(A){return graphPanel(liveInns(),M.overs||0,null,{A:A});}
+function graphsTab(A){return graphPanel(liveInns(),M.overs||0,null,{A:A},livePartnerships(A));}
 /* The same picture for a saved match, rebuilt from the saved scorecard and ball-by-ball rows (the same rows kept in the Ball by ball tab of the sheet). */
 function histInns(r){
   let cards=[],rows=[];
@@ -3401,6 +3471,8 @@ document.addEventListener('change',e=>{
     if(d.s){ui.setup[d.s]=t.value;if(d.s==='overs'){const f=ui.setup.fmt;if(f!=='Custom'){ui.setup.fmt=((f==='IPL'||f==='ETPL'||f==='T20')&&t.value==='20')?f:t.value==='20'?'T20':t.value==='50'?'ODI':'Custom';}render();}return;}
     if(d.f==='ps-team'){if(ui.ps) ui.ps.teamId=t.value;render();return;}
     if(d.f==='team-cat'){libSetCat(d.id,t.value);toast('Moved to '+t.value);render();return;}
+    if(d.f==='hand'){libSetHand(d.id,t.value);toast('Batting hand saved');return;}
+    if(d.f==='newhand'){ui.newHand=t.value;return;}
     if(d.f==='name'&&d.k==='e'){autoSaveEditor();return;}
     if(d.f==='ctname'){ui.ctnew.name=t.value;return;}
     if(d.f==='ctnov'){const b=ui.ctnew.blocks[+t.dataset.i];if(b) b.ov=t.value;return;}

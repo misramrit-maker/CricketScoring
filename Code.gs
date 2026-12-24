@@ -4,7 +4,7 @@
  * Every time anything changes in the app, it sends ALL of its data to this
  * script and the script rewrites one tab per kind of data:
  *
- *   Players        every saved player and the teams they are in
+ *   Players        every saved player, their batting hand (RHB, LHB or Ambidextrous) and the teams they are in
  *   Teams          saved teams with their players, captain, wicketkeeper and category (International, IPL, ETPL or Custom)
  *   Matches        every finished match: date, teams, toss, scores, result,
  *                  category (Tournament match / Regular match) and tournament
@@ -17,6 +17,7 @@
  *   Ball by ball   every ball and event of every match, finished or in progress
  *   Graphs         the score after every over of every innings (what the Graphs tab draws)
  *   Graph summary  runs, wickets, run rate, dot balls, fours and sixes per innings
+ *   Partnerships   every batting pair of every innings (No.1 and No.2, No.4 and No.5 ...): runs, balls and each batter's share
  *   Live           ball by ball record of the match being scored
  *   Current match  the match in progress: teams, captains, keepers, toss, score
  *   Tournaments    every tournament with its status, current stage, its people and its score or result
@@ -70,7 +71,7 @@ var MAX_CELL = 45000; // Google Sheets allows 50,000 characters in a cell.
 
 /* The column headings of every tab, so they are always written even when a tab has no rows yet. */
 var HEADINGS = {
-  "Players": ["Id", "Name", "Teams"],
+  "Players": ["Id", "Name", "Teams", "Batting hand"],
   "Teams": ["Id", "Team", "Players", "Captain", "Wicketkeeper", "Player ids", "Category"],
   "Matches": ["Match ID", "Date", "Team A", "Team B", "Format", "Overs", "Toss", "Scores", "Result", "Category", "Tournament", "Toss called by", "Call", "Bat flip landed", "Toss won by", "Chose to"],
   "Innings": ["Match ID", "Date", "Match", "Innings", "Batting team", "Runs", "Wickets", "Overs", "Extras", "Fall of wickets"],
@@ -80,6 +81,7 @@ var HEADINGS = {
   "Lineups": ["Match ID", "Date", "Match", "Team", "Player", "Role", "Status"],
   "Ball by ball": ["Match ID", "Date", "Match", "Innings", "Event #", "Type", "Ball kind", "Runs", "Bowler", "Wicket", "Batter out", "Fielder"],
   "Graphs": ["Match ID", "Date", "Match", "Innings", "Team", "Over", "Runs in over", "Wickets in over", "Dot balls in over", "Score", "Wickets", "Overs", "Run rate"],
+  "Partnerships": ["Match ID", "Date", "Match", "Innings", "Team", "Wicket", "Batting pair", "Batter 1", "Batter 2", "Runs", "Balls", "Batter 1 runs", "Batter 1 balls", "Batter 2 runs", "Batter 2 balls", "Extras", "Status", "Score at end", "Batter 1 hand", "Batter 2 hand"],
   "Graph summary": ["Match ID", "Date", "Match", "Innings", "Team", "Runs", "Wickets", "Overs", "Run rate", "Dot balls", "Dot ball %", "Fours", "Sixes"],
   "Live": ["Match", "Innings", "Event #", "Type", "Ball kind", "Runs", "Bowler", "Wicket", "Batter out", "Fielder", "Bowler id"],
   "Current match": ["Match", "Format", "Overs", "Toss", "Tournament", "Score", "Status", "Team A", "Captain A", "Wicketkeeper A", "Team B", "Captain B", "Wicketkeeper B", "Toss called by", "Call", "Bat flip landed", "Toss won by", "Chose to"],
@@ -92,7 +94,7 @@ var HEADINGS = {
   "App data": ["Part", "Shared app data (do not edit or delete)"],
   "Sync base": ["Part", "What Players and Teams looked like after the last app write (do not edit or delete)"]
 };
-var TAB_ORDER = ["Players", "Teams", "Matches", "Innings", "Batting", "Bowling", "Toss", "Lineups", "Ball by ball", "Graphs", "Graph summary", "Live", "Current match", "Tournaments", "Tournament teams", "People", "Fixtures", "Series", "Activity", "App data", "Sync base"];
+var TAB_ORDER = ["Players", "Teams", "Matches", "Innings", "Batting", "Bowling", "Toss", "Lineups", "Ball by ball", "Graphs", "Graph summary", "Partnerships", "Live", "Current match", "Tournaments", "Tournament teams", "People", "Fixtures", "Series", "Activity", "App data", "Sync base"];
 
 /* ---- merging, so what two devices enter at the same time is never lost ---- */
 function cmp_(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
@@ -230,12 +232,20 @@ function rowsNorm_(ss, name, width) {
     return o;
   });
 }
-function sheetLibRows_(ss) { return { Players: rowsNorm_(ss, 'Players', 3), Teams: rowsNorm_(ss, 'Teams', 7), Matches: rowsNorm_(ss, 'Matches', 16) }; }
+function sheetLibRows_(ss) { return { Players: rowsNorm_(ss, 'Players', 4), Teams: rowsNorm_(ss, 'Teams', 7), Matches: rowsNorm_(ss, 'Matches', 16) }; }
 /* Remembers what the two tabs looked like right after the app last wrote them, so a later difference can only be a change made by hand in the sheet. */
 function snapshotBase_(ss, cur) {
   cur = cur || sheetLibRows_(ss);
   writeTab_(ss, 'Sync base', HEADINGS['Sync base'], chunkRows_(JSON.stringify(cur)));
   PropertiesService.getScriptProperties().setProperty('baseHash', hash_(canon_(cur)));
+}
+/* A player's batting hand is RHB, LHB or Ambidextrous. Anything else (including empty) means it has not been set. */
+function handOf_(v) {
+  var s = String(v || '').replace(/[\s.\-_]/g, '');
+  if (/^(rhb|right|r)/i.test(s)) return 'RHB';
+  if (/^(lhb|left|l)/i.test(s)) return 'LHB';
+  if (/^(amb|both|either)/i.test(s)) return 'Ambidextrous';
+  return '';
 }
 /* A team's category is one of International, IPL, ETPL or Custom. Anything else counts as Custom. */
 function catOf_(v) {
@@ -251,7 +261,7 @@ function libRows_(state) {
   s.lib.players.forEach(function (p) { nmOf[p.id] = p.name; });
   return {
     players: s.lib.players.map(function (p) {
-      return [p.id, p.name, s.lib.teams.filter(function (t) { return (t.playerIds || []).indexOf(p.id) >= 0; }).map(function (t) { return t.name; }).join(', ')];
+      return [p.id, p.name, s.lib.teams.filter(function (t) { return (t.playerIds || []).indexOf(p.id) >= 0; }).map(function (t) { return t.name; }).join(', '), handOf_(p.hand)];
     }),
     teams: s.lib.teams.map(function (t) {
       var ids = (t.playerIds || []).filter(function (i) { return nmOf[i] !== undefined; });
@@ -306,8 +316,13 @@ function absorbDiff_(stored, base, cur, now) {
     if (id && pById[id]) {
       var b = baseP[id];
       if (b && b[1] !== nm && pById[id].name !== nm) { pById[id].name = nm; pById[id].u = now; changed = true; }
+      // batting hand typed by hand in the sheet (only when that cell really was edited since the last app write)
+      var handChanged = b && b.length > 3 && b[3] !== r[3] && handOf_(r[3]) !== handOf_(pById[id].hand);
+      if (handChanged) { pById[id].hand = handOf_(r[3]); pById[id].u = now; changed = true; }
     } else if (!pByName[nameKey_(nm)] && !(id && del['p:' + id])) {
-      players.push({ id: id || newId_('p'), name: nm, u: now });
+      var np = { id: id || newId_('p'), name: nm, u: now };
+      if (handOf_(r[3])) np.hand = handOf_(r[3]);
+      players.push(np);
       reindex(); changed = true;
     }
   });
@@ -827,7 +842,7 @@ function pad_(row, width) {
   return r;
 }
 
-var CODE_VERSION = '2026-12-23b';
+var CODE_VERSION = '2026-12-24a';
 function out_(obj) {
   if (obj && typeof obj === 'object') obj.v = CODE_VERSION;
   return ContentService
